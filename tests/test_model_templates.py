@@ -2,7 +2,7 @@
 beside it; the pairing view's map is stored on the record; /model/<token> serves the model viewer, the
 model file and the map; the editor links to it; deleting the template removes the model.
 
-Run: python3.13 -m pytest tests/test_model_templates.py -q
+Run: python -m pytest tests/test_model_templates.py -q
 """
 import io
 import json

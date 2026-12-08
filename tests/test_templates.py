@@ -5,7 +5,7 @@ app turns it into something a customer can design on. What is deliberately NOT t
 choice of which outline is the cut, because there isn't one: a human picks, for the reasons measured in
 `prepress/outline.py`.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import os

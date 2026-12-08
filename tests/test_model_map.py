@@ -2,7 +2,7 @@
 tests/model_map.test.js and run under Node. This wrapper runs them from pytest, and skips where Node is
 not installed rather than failing a Python-only machine.
 
-Run: python3.13 -m pytest tests/test_model_map.py -q
+Run: python -m pytest tests/test_model_map.py -q
 """
 import os
 import shutil

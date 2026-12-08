@@ -7,7 +7,7 @@ The offset tests come first because everything else rests on them, and both of t
 because the first implementation got them wrong: a negative distance GREW a square, and a square
 shrunk past its own width came back as a small square instead of a refusal.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import math

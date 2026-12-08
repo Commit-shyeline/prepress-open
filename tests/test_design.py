@@ -4,7 +4,7 @@ stamped page, held for the check and for download.
 Runs through Flask's test client — no server is started. A template is made the way the admin makes
 one: a production PDF inspected, its cut line chosen, saved under a token.
 
-Run: python3.13 -m pytest tests/test_design.py -q
+Run: python -m pytest tests/test_design.py -q
 """
 import io
 import json

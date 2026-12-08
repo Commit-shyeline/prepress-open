@@ -4,7 +4,7 @@ A row or column scan of the page read a shaped flag's white corners and a roll-u
 as artwork hundreds of millimetres short of the bleed (2026-10-31). These pages are
 drawn here as rasters, at 2 px/mm, so every distance below is in full-size millimetres.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import os

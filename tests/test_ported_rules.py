@@ -6,7 +6,7 @@ about real PDF objects, and a mocked fact dict would pass whatever the extractor
 The extractors themselves were checked against the PyMuPDF engine they replace on real production
 files; that comparison is recorded in `prepress/structure.py`.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import os

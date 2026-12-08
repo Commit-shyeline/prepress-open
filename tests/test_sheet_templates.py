@@ -2,7 +2,7 @@
 `kind: "sheet"` and a `scale`. The page's rectangle stands in as the cut; the stamp carries full-size
 geometry; the check judges resolution at full size; the editor shows no 3D link.
 
-Run: python3.13 -m pytest tests/test_sheet_templates.py -q
+Run: python -m pytest tests/test_sheet_templates.py -q
 """
 import io
 import json

@@ -3,7 +3,7 @@
 The round-trip test is the one that matters. If a template cannot identify itself on the way back, the
 whole design collapses into the filename-and-size guessing this project exists to replace.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import os
 import sys

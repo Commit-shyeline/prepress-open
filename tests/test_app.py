@@ -2,7 +2,7 @@
 
 Runs through Flask's test client — no server is started.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import json

@@ -2,7 +2,7 @@
 tests/designer_model.test.js and run under Node. This wrapper runs them from pytest, and skips where Node
 is not installed rather than failing a Python-only machine.
 
-Run: python3.13 -m pytest tests/test_designer_model.py -q
+Run: python -m pytest tests/test_designer_model.py -q
 """
 import os
 import shutil

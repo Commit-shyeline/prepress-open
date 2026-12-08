@@ -5,7 +5,7 @@ before the reader runs. That matters more than usual for this module: it is the 
 be taken from, and the two existing sources of the same geometry were measured to be wrong by 12.6 mm
 (flattened chords) and 16.8 mm (control-point hull) — see `prepress/outline.py`.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import os

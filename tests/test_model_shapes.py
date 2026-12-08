@@ -3,7 +3,7 @@ the model's UVs, so a target must move only positions and normals, one delta per
 same in every shape and the print lands where it does on the model as modelled.
 
 Checks every .glb in the local templates/ folder that has a target; skips when none has.
-Run: python3.13 -m pytest tests/test_model_shapes.py -q
+Run: python -m pytest tests/test_model_shapes.py -q
 """
 import glob
 import json

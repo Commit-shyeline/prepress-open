@@ -4,7 +4,7 @@ A 3D model (and the flat overlay before it) can only paint a finding somewhere â
 comes back as rectangles, placements carry the rectangle they were drawn into, and the scalar
 verdict is DERIVED from the regions so there is exactly one detector.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import io
 import os

@@ -1,7 +1,7 @@
 """A file is matched to its template by the sizes of its die-lines (prepress/fingerprint.py), which survive an
 export that strips the stamp and the printed token.
 
-Run: python3.13 -m pytest tests/test_fingerprint.py -q
+Run: python -m pytest tests/test_fingerprint.py -q
 """
 import io
 import os

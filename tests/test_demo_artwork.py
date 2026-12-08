@@ -5,7 +5,7 @@ never passes through `/api/check` — the 3D scene takes it straight as a textur
 it for as long as it existed, and the sun disc sat 430 mm outside the safe area the whole time.
 These tests are that missing measurement.
 
-Run: python3.13 -m pytest tests -q
+Run: python -m pytest tests -q
 """
 import importlib.util
 import os
