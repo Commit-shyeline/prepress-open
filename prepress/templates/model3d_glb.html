@@ -18,8 +18,16 @@ header b { font-size: 16px; } header a { font-size: 12.5px; }
 .note-float { position: absolute; right: 12px; bottom: 12px; font-size: 12px; color: var(--muted);
               background: color-mix(in srgb, var(--surface) 88%, transparent);
               border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+/* Top-left, in one row so they cannot overlap: the top-right is where an embedding page puts its
+   close button, the bottom-right holds the note. */
+.top-float { position: absolute; left: 12px; top: 12px; max-width: calc(100% - 84px);
+             display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.views-button { min-height: 44px; padding: 0 14px; font: inherit; font-size: 13px; font-weight: 600;
+                color: var(--ink); cursor: pointer;
+                background: color-mix(in srgb, var(--surface) 88%, transparent);
+                border: 1px solid var(--line); border-radius: 8px; }
 /* The model's shapes (as modelled, then its morph targets), shown only for a model that has them. */
-.shape-float { position: absolute; left: 12px; top: 12px; display: flex; gap: 4px; }
+.shape-float { display: flex; flex-wrap: wrap; gap: 4px; }
 .shape-float[hidden] { display: none; }
 .shape-float button { font: inherit; font-size: 12px; color: var(--ink); cursor: pointer;
                       background: color-mix(in srgb, var(--surface) 88%, transparent);
@@ -30,7 +38,7 @@ header b { font-size: 16px; } header a { font-size: 12.5px; }
 #loading { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600;
            color: var(--muted); }
 /* The same chrome rules as the flag scene, because the same pages embed both. */
-body.bare header, body.bare .note-float, body.bare .shape-float { display: none; }
+body.bare header, body.bare .note-float, body.bare .top-float { display: none; }
 body.embed header { display: none; }
 body.bare, body.embed { background: transparent; height: 100vh; min-height: 0; overflow: hidden; }
 body.bare #stage, body.embed #stage { min-height: 0; }
@@ -50,7 +58,10 @@ body.bare #stage canvas { pointer-events: none; }
 <div id="stage">
     <div id="loading">Wczytujemy model…</div>
     <div class="note-float" id="sideNote">Obróć myszką. Kółko przybliża.</div>
-    <div class="shape-float" id="shapeSwitch" role="group" aria-label="Kształt" hidden></div>
+    <div class="top-float">
+        <button type="button" class="views-button" id="viewsButton" hidden>Pobierz obraz (PNG)</button>
+        <div class="shape-float" id="shapeSwitch" role="group" aria-label="Kształt" hidden></div>
+    </div>
     <div id="err"></div>
 </div>
 
@@ -63,6 +74,7 @@ body.bare #stage canvas { pointer-events: none; }
 import * as THREE from 'three';
 import { OrbitControls } from '{{ asset("OrbitControls.js") }}';
 import { shotData } from '{{ asset("shot-frame.js") }}';
+import { viewsFor, downloadViews } from '{{ asset("scene-views.js") }}';
 import { loadProductModel, groundModel, dressModel, wearPage, lightScene, shapeNames, showShape, shapeLabel, AS_MODELLED, PAGE_CHANNEL }
     from '{{ asset("product-model.js") }}';
 
@@ -96,12 +108,14 @@ if (params.get('shot') === '1') spinning = false;
 /* The check page posts the customer's artwork 900 ms after this frame's `load`, and a model of
    some megabytes is still downloading then — so what arrives is parked here and applied the moment
    the model is dressed. The flag scene's listener sits after its fetch only because /shape is instant. */
-const parked = { artwork: null, exportTo: null };
+const parked = { artwork: null, artworkBack: null, exportTo: null };
+const isPicture = (value) => typeof value === 'string' && value.startsWith('data:image/');
 let onMessage = (event) => {
-    if (typeof event.data.artwork === 'string' && event.data.artwork.startsWith('data:image/')) {
-        parked.artwork = event.data.artwork;
-    }
+    if (isPicture(event.data.artwork)) parked.artwork = event.data.artwork;
+    if (isPicture(event.data.artworkBack)) parked.artworkBack = event.data.artworkBack;
     if (event.data.export === 'glb') parked.exportTo = event.source;
+    if (event.data.clear === 'front') parked.artwork = null;
+    if (event.data.clear === 'back') parked.artworkBack = null;
 };
 window.addEventListener('message', (event) => {
     if (event.origin !== window.location.origin || !event.data) return;
@@ -130,11 +144,14 @@ if (model) {
     bounds = new THREE.Box3().setFromObject(pivot);
     const centre = bounds.getCenter(new THREE.Vector3());
     controls.target.copy(centre);
-    const distance = Math.max(size.x, size.z, size.y) * 1.9;
+    resize();
+    // A narrow frame sees less to the sides: step back so a wide product still fits it.
+    const distanceFor = (aspect) => Math.max(size.x, size.z, size.y) * 1.9 * Math.max(1, 1 / aspect);
+    const distance = distanceFor(camera.aspect);
     camera.position.set(centre.x + distance * 0.75, centre.y + size.y * 0.45, centre.z + distance * 0.75);
     controls.update();
     document.getElementById('sideNote').textContent =
-        `${size.x.toFixed(2)} × ${size.z.toFixed(2)} × ${size.y.toFixed(2)} m · obróć myszką`;
+        `${size.x.toFixed(2)} × ${size.z.toFixed(2)} × ${size.y.toFixed(2)} m · lewy przycisk obraca, prawy przesuwa, kółko przybliża`;
 
     // A model with morph targets opens in its last one; the switch has a button per shape, as modelled first.
     const shapeSwitch = document.getElementById('shapeSwitch');
@@ -161,46 +178,53 @@ if (model) {
         if (button) pickShape(button.dataset.shape);
     });
 
-    /* The page texture, by rank: the sheet itself (0), this template's demo print (1), the customer's
-       own work (2) — a saved design, or the artwork the check page hands over. */
-    let rank = -1;
-    function wear(url, atRank) {
-        if (atRank < rank) return;
+    /* The page texture, by rank: the template sheet itself (0), the customer's own work (2) — a saved
+       design, or the artwork the check page hands over. No demo print in between: the sample a product
+       wears is its own template (Shyeline 2026-11-20). Ranked per side: a model whose map has back faces
+       (a two-sided wall) wears the sheet's TYŁ page and the customer's back file there. */
+    const rank = { front: -1, back: -1 };
+    const hasBack = (info.map.faces || []).some((face) => face.side === 'back');
+    function wear(url, atRank, side = 'front') {
+        if (atRank < rank[side]) return;
         new THREE.TextureLoader().load(url, (texture) => {
-            if (atRank < rank) return;              // something more authoritative landed meanwhile
-            // Only THIS page fits the model: the demo endpoint answers with the bundled flag artwork
-            // when the template's own cannot be drawn, and a 1:3 flag over a wall is not a preview.
-            // The customer's own file (rank 2) is shown whatever its shape — a wrong shape is theirs to see.
-            if (atRank === 1 && !samePage(texture.image)) return;
-            rank = atRank;
+            if (atRank < rank[side]) return;        // something more authoritative landed meanwhile
+            rank[side] = atRank;
             texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-            wearPage(model, texture);
-            // For a caller that waits for the print (`?shot=1`): the demo or better is on.
-            if (atRank >= 1) document.body.dataset.art = 'on';
+            wearPage(model, texture, side);
+            // For a caller that waits for the print (`?shot=1`).
+            document.body.dataset.art = 'on';
         }, undefined, () => {
             // No picture at this rank — the lower one stays. A missing DESIGN is said out loud:
-            // the demo print in its place reads as "my graphic did not load".
+            // the bare sheet in its place reads as "my graphic did not load".
             if (url.includes('/api/designs/')) {
-                document.getElementById('sideNote').textContent = 'Ten projekt wygasł — zapisz go jeszcze raz w edytorze.';
+                document.getElementById('sideNote').textContent = 'Ten podgląd wygasł. Poproś producenta o nowy link albo zapisz projekt jeszcze raz.';
             }
         });
     }
-    const [pageW, pageH] = info.page_mm || [1, 1];
-    const samePage = (image) => image && Math.abs(Math.log((image.width / image.height) / (pageW / pageH))) < 0.03;
-    wear(`{{ base }}/api/templates/${encodeURIComponent(token)}/sheet.png`, 0);
-    wear(`{{ base }}/api/demo-artwork.jpg?token=${encodeURIComponent(token)}`
-         + (params.get('label') ? `&label=${encodeURIComponent(params.get('label'))}` : ''), 1);
+    const sheet = `{{ base }}/api/templates/${encodeURIComponent(token)}/sheet.png`;
+    /** The template sheet back on one side: the start, and what „Usuń" on the generator page asks for. */
+    function wearSheet(side) {
+        rank[side] = -1;
+        wear(side === 'back' ? `${sheet}?side=2` : sheet, 0, side);
+    }
+    wearSheet('front');
+    if (hasBack) wearSheet('back');
     if (params.get('design')) {
         wear(`{{ base }}/api/designs/${encodeURIComponent(params.get('design'))}/png`, 2);
+        // A wiz design with a back (`design_back`): the same rank and side as a posted artworkBack.
+        if (hasBack && {{ design_back|tojson }}) {
+            wear(`{{ base }}/api/designs/${encodeURIComponent(params.get('design'))}/png?side=back`, 2, 'back');
+        }
     }
 
     onMessage = (event) => {
-        if (typeof event.data.artwork === 'string' && event.data.artwork.startsWith('data:image/')) {
-            wear(event.data.artwork, 2);
-        }
+        if (event.data.clear === 'front' || (hasBack && event.data.clear === 'back')) wearSheet(event.data.clear);
+        if (isPicture(event.data.artwork)) wear(event.data.artwork, 2);
+        if (hasBack && isPicture(event.data.artworkBack)) wear(event.data.artworkBack, 2, 'back');
         if (event.data.export === 'glb') exportGlb(event.source);
     };
     if (parked.artwork) wear(parked.artwork, 2);
+    if (hasBack && parked.artworkBack) wear(parked.artworkBack, 2, 'back');
     if (parked.exportTo) exportGlb(parked.exportTo);
 
     /* „Pobierz model 3D (.glb)" — the dressed model as a plain glTF: the page position moves into the
@@ -211,14 +235,19 @@ if (model) {
             const { GLTFExporter } = await import('{{ asset("GLTFExporter.js") }}');
             const posed = new THREE.Group();
             model.root.updateMatrixWorld(true);
-            const pageMaterial = model.pageMaterial.clone();
-            if (pageMaterial.map) { pageMaterial.map = pageMaterial.map.clone(); pageMaterial.map.channel = 0; }
+            const exported = (material) => {
+                const copy = material.clone();
+                if (copy.map) { copy.map = copy.map.clone(); copy.map.channel = 0; }
+                return copy;
+            };
+            const pageMaterial = exported(model.pageMaterial), backMaterial = exported(model.backMaterial);
             for (const mesh of model.meshes) {
                 const geometry = mesh.node.geometry.clone();
                 const pageUv = geometry.getAttribute(`uv${PAGE_CHANNEL}`);
                 if (pageUv) { geometry.setAttribute('uv', pageUv); geometry.deleteAttribute(`uv${PAGE_CHANNEL}`); }
-                const material = Array.isArray(mesh.node.material) ? [pageMaterial, mesh.original.material]
-                                                                   : mesh.original.material;
+                const printed = Array.isArray(mesh.node.material) ? mesh.node.material[0] : null;
+                const material = printed ? [printed === model.backMaterial ? backMaterial : pageMaterial, mesh.original.material]
+                                         : mesh.original.material;
                 const copy = new THREE.Mesh(geometry, material);
                 if (mesh.node.morphTargetInfluences) copy.morphTargetInfluences = [...mesh.node.morphTargetInfluences];
                 copy.applyMatrix4(mesh.node.matrixWorld);
@@ -244,12 +273,30 @@ if (model) {
         const foot = new THREE.Vector3(turned.min.x, turned.min.y, turned.getCenter(new THREE.Vector3()).z);
         document.body.dataset.shot = shotData(camera, foot, 1, stage.clientWidth, stage.clientHeight, size.y);
     }
+
+    // Yaw 0 looks from +Z, the glTF front; the opening camera's three-quarter sits on the same side.
+    const viewsButton = document.getElementById('viewsButton');
+    viewsButton.hidden = params.get('shot') === '1';
+    viewsButton.addEventListener('click', () => downloadViews({
+        renderer, camera, controls, views: viewsFor({{ kind|tojson }}, hasBack),
+        aim: (yaw, aspect) => {
+            const radians = THREE.MathUtils.degToRad(yaw), distance = distanceFor(aspect);
+            camera.position.set(centre.x + Math.sin(radians) * distance, centre.y + size.y * 0.45,
+                                centre.z + Math.cos(radians) * distance);
+            camera.lookAt(centre);
+        },
+        render: () => renderer.render(scene, camera),
+        name: {{ name|tojson }},
+        size: {{ size_label|tojson }} || `${size.x.toFixed(2)} × ${size.z.toFixed(2)} × ${size.y.toFixed(2)} m`,
+    }));
 }
 
 function resize() {
     const width = stage.clientWidth || 1;
     const height = stage.clientHeight || 1;
-    renderer.setSize(width, height, false);
+    // With its CSS size: left to its buffer size the canvas is devicePixelRatio times the stage, so on
+    // a scaled screen only the model's top-left corner showed (Shyeline 2026-11-20, 1200×800).
+    renderer.setSize(width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
 }

@@ -545,12 +545,17 @@ def model_page(token):
     # page; everything else is the flag scene built from the outline. Same URL, same `?bare`,
     # `?embed`, `?design`, `?shot` and postMessage contract, so the pages that embed it need not know.
     page = "model3d_glb.html" if _has_model(token) else "model3d.html"
+    design = request.args.get("design")
+    finished = _finished_mm(template)
     return render_template(page, token=token,
                            name=template.get("name") or token,
                            # `bare` strips ALL chrome for the hero; `embed` keeps the legend
                            # and controls but drops the header — the check page's inspectable frame.
                            bare=request.args.get("bare") == "1",
-                           embed=request.args.get("embed") == "1")
+                           embed=request.args.get("embed") == "1",
+                           design_back=bool(design and (_recall_upload(design) or {}).get("back_png")),
+                           kind=template.get("kind") or "",
+                           size_label=f"{round(finished[0] / 10)} × {round(finished[1] / 10)} cm" if finished else "")
 
 
 def _has_model(token):

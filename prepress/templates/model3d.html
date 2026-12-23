@@ -55,6 +55,13 @@ body.bare #stage, body.embed #stage { min-height: 0; }
    row rather than stacking blind: neither knows the other's wrapped height. */
 body.cutting .legend { top: 12px; bottom: auto; max-width: min(62%, 460px); }
 body.cutting .note-float { top: 12px; bottom: auto; max-width: 34%; }
+/* Top-left: the one corner the legend, the wind switch and the side note leave free; the top-right is
+   where an embedding page puts its close button. Off the hero and the roll, whose camera never rests. */
+.views-button { position: absolute; left: 12px; top: 12px; min-height: 44px; padding: 0 14px;
+                font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer;
+                background: color-mix(in srgb, var(--surface) 88%, transparent);
+                border: 1px solid var(--line); border-radius: 8px; }
+body.bare .views-button, body.cutting .views-button { display: none; }
 </style>
 <script type="importmap">
 { "imports": { "three": "{{ asset('three.module.min.js') }}" } }
@@ -78,6 +85,7 @@ body.cutting .note-float { top: 12px; bottom: auto; max-width: 34%; }
     </div>
     <label class="wind-float"><input type="checkbox" id="wind"> Sztuczna symulacja wiatru</label>
     <div class="note-float" id="sideNote"></div>
+    <button type="button" class="views-button" id="viewsButton" hidden>Pobierz obraz (PNG)</button>
     <div id="err"></div>
 </div>
 
@@ -94,6 +102,7 @@ body.cutting .note-float { top: 12px; bottom: auto; max-width: 34%; }
 import * as THREE from 'three';
 import { OrbitControls } from '{{ asset("OrbitControls.js") }}';
 import { shotData } from '{{ asset("shot-frame.js") }}';
+import { viewsFor, downloadViews } from '{{ asset("scene-views.js") }}';
 import { shears, silhouette, fillSilhouette, pointInRing }
     from '{{ asset("fabric.js") }}';
 
@@ -292,6 +301,7 @@ function rigidFrame({ tunnel, box, groundY, S }) {
 }
 
 const token = {{ token|tojson }};
+const DESIGN_BACK = {{ design_back|tojson }};      // the `?design=` has a back picture (/api/wiz)
 const stage = document.getElementById('stage');
 
 function fail(text) {
@@ -1741,25 +1751,57 @@ function build(data, cutFrom) {
         }, () => {
             // No artwork — bare cloth is the correct fallback. A missing DESIGN is said out loud.
             if (url.includes('/api/designs/')) {
-                document.getElementById('sideNote').textContent = 'Ten projekt wygasł — zapisz go jeszcze raz w edytorze.';
+                document.getElementById('sideNote').textContent = 'Ten podgląd wygasł. Poproś producenta o nowy link albo zapisz projekt jeszcze raz.';
             }
         });
     }
     // THIS template's demo — laid out inside its own safe outline (demo_artwork.py).
     // `?label=`: the demo names the variant instead of its wordmark (a catalogue shot, `?shot=1`).
-    wearArtwork(`{{ base }}/api/demo-artwork.jpg?token=${encodeURIComponent(token)}`
-                + (params.get('label') ? `&label=${encodeURIComponent(params.get('label'))}` : ''), 0);
+    const demoArtwork = `{{ base }}/api/demo-artwork.jpg?token=${encodeURIComponent(token)}`
+                + (params.get('label') ? `&label=${encodeURIComponent(params.get('label'))}` : '');
+    wearArtwork(demoArtwork, 0);
     // A design saved in the editor (design.py), named by its held token: the customer's own work,
     // so it outranks the demo, which is still fetched and may land later.
+    /* Two files = a REAL dwustronna: the back is its own print, not show-through. A second
+       mesh with a BackSide material replaces the mirror: the texture flips in X so it reads
+       correctly when viewed from behind (two prints sewn back to back both read forward),
+       and the front material stops rendering the back face at all. */
+    let backWorn = data.sides === 2;
+    let backCloth = null;                           // the back print's own mesh, once its picture is on
+    function wearBack(url) {
+        backWorn = true;
+        clothMaterial.side = THREE.FrontSide;
+        clothMaterial.onBeforeCompile = () => {};
+        clothMaterial.needsUpdate = true;
+        const backMaterial = clothMaterial.clone();
+        backMaterial.side = THREE.BackSide;
+        backMaterial.onBeforeCompile = () => {};
+        loadPicture(url, (texture) => {
+            texture.colorSpace = THREE.SRGBColorSpace;
+            texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+            const [pageW, pageH] = data.page_mm.map(v => v * S);
+            texture.repeat.set(-clothW / pageW, clothH / pageH);
+            texture.offset.set((box.x0 + clothW) / pageW, box.y0 / pageH);
+            backMaterial.map = texture;
+            backMaterial.color.set(0xffffff);
+            backMaterial.needsUpdate = true;
+            if (backCloth) group.remove(backCloth);
+            backCloth = new THREE.Mesh(geometry, backMaterial);
+            group.add(backCloth);
+        }, (error) => console.error('back print not loaded', error));
+        const note = document.getElementById('sideNote');
+        if (note) note.textContent = 'Flaga dwustronna — tył ma własną grafikę (nie lustro).';
+    }
     const heldDesign = params.get('design');
     if (heldDesign) {
         wearArtwork(`{{ base }}/api/designs/${encodeURIComponent(heldDesign)}/png`, 1);
+        if (DESIGN_BACK) wearBack(`{{ base }}/api/designs/${encodeURIComponent(heldDesign)}/png?side=back`);
     }
 
     /* The check page hands over the CUSTOMER's raster and the findings' regions. Same origin only:
        the message carries a data URI and rectangles, and nothing else is trusted. Regions join the
        guides list, so they ride the wind like every other line on the cloth. */
-    let backCloth = null;                           // the back print's own mesh, once its picture is on
     const LEVEL_COLOURS = { red: 0xd21f3c, amber: 0xc77700 };
     const onMessage = (event) => {
         if (event.origin !== window.location.origin || !event.data) return;
@@ -1775,38 +1817,18 @@ function build(data, cutFrom) {
             frontSpan = Math.min(Math.max(event.data.span, 0.1), 1.6);
             fitFront();
         }
+        // „Usuń" on the generator page: the demo print comes back in place of the customer's file.
+        if (event.data.clear === 'front') {
+            artworkRank = 0;
+            wearArtwork(demoArtwork, 0);
+        }
         if (typeof event.data.artwork === 'string'
                 && event.data.artwork.startsWith('data:image/')) {
             wearArtwork(event.data.artwork, 1);
         }
         if (typeof event.data.artworkBack === 'string'
                 && event.data.artworkBack.startsWith('data:image/')) {
-            /* Two files = a REAL dwustronna: the back is its own print, not show-through. A second
-               mesh with a BackSide material replaces the mirror: the texture flips in X so it reads
-               correctly when viewed from behind (two prints sewn back to back both read forward),
-               and the front material stops rendering the back face at all. */
-            clothMaterial.side = THREE.FrontSide;
-            clothMaterial.onBeforeCompile = () => {};
-            clothMaterial.needsUpdate = true;
-            const backMaterial = clothMaterial.clone();
-            backMaterial.side = THREE.BackSide;
-            backMaterial.onBeforeCompile = () => {};
-            loadPicture(event.data.artworkBack, (texture) => {
-                texture.colorSpace = THREE.SRGBColorSpace;
-                texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-                texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
-                const [pageW, pageH] = data.page_mm.map(v => v * S);
-                texture.repeat.set(-clothW / pageW, clothH / pageH);
-                texture.offset.set((box.x0 + clothW) / pageW, box.y0 / pageH);
-                backMaterial.map = texture;
-                backMaterial.color.set(0xffffff);
-                backMaterial.needsUpdate = true;
-                if (backCloth) group.remove(backCloth);
-                backCloth = new THREE.Mesh(geometry, backMaterial);
-                group.add(backCloth);
-            }, (error) => console.error('back print not loaded', error));
-            const note = document.getElementById('sideNote');
-            if (note) note.textContent = 'Flaga dwustronna — tył ma własną grafikę (nie lustro).';
+            wearBack(event.data.artworkBack);
         }
         for (const region of (event.data.regions || [])) {
             const [x, y, w, h] = (region.rect_mm || []).map(Number);
@@ -2377,7 +2399,7 @@ function build(data, cutFrom) {
         camera.lookAt(centre);
     }
 
-    document.getElementById('sideNote').textContent = data.sides === 2
+    document.getElementById('sideNote').textContent = backWorn
         ? 'Flaga dwustronna — tył ma własną grafikę (nie lustro).'
         : 'Flaga jednostronna — tył to lustrzane przebicie przodu.';
 
@@ -2435,8 +2457,7 @@ function build(data, cutFrom) {
 
     /* The distance that framed the whole product; every tour step is a multiple of it, so the
        choreography holds whatever size flag this template is. */
-    function framingDistance() {
-        const aspect = Math.max(stage.clientWidth / bandHeight(), 0.2);
+    function framingDistance(aspect = Math.max(stage.clientWidth / bandHeight(), 0.2)) {
         const half = Math.max(size.y, size.x / aspect) / 2;
         return half / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.2;
     }
@@ -2456,10 +2477,10 @@ function build(data, cutFrom) {
     /* One step of any choreography, put on the camera. Shared by the hero tour and by the roll,
        because "where the camera goes for a { dist, yaw, aim }" is one piece of knowledge and two
        copies of it drift. */
-    function placeCamera(step) {
+    function placeCamera(step, aspect) {
         const target = new THREE.Vector3(centre.x, centre.y + (step.aim - 0.5) * size.y, centre.z);
         const radians = THREE.MathUtils.degToRad(step.yaw);
-        const away = framingDistance() * Math.max(step.dist, closestAllowed());
+        const away = framingDistance(aspect) * Math.max(step.dist, closestAllowed());
         camera.position.set(target.x + Math.sin(radians) * away,
                             // Rising slightly as the camera pulls back, so a wide shot looks down
                             // the flag instead of up at it.
@@ -2826,6 +2847,36 @@ function build(data, cutFrom) {
         document.body.dataset.shot = shotData(camera, new THREE.Vector3(bounds.min.x, bounds.min.y, centre.z),
                                               1000 * S, stage.clientWidth, bandHeight(), size.y / (1000 * S));
     }
+
+    const viewsButton = document.getElementById('viewsButton');
+    viewsButton.hidden = params.get('shot') === '1';
+    const FLAG_TILE = [1400, 2800];                 // px: a flag is far taller than it is wide
+    const PICTURE_SUN = 3.2;                        // white cloth comes out white, not the scene's grey
+    viewsButton.addEventListener('click', async () => {
+        await picturesReady();
+        // The picture goes to a customer: the product alone, without the lines we draw over it.
+        const drawn = guides.filter((guide) => guide.line.visible);
+        for (const guide of drawn) guide.line.visible = false;
+        const sunAt = sun.position.clone(), sunIntensity = sun.intensity;
+        sun.intensity = PICTURE_SUN;
+        try {
+            downloadViews({
+                // Always front and back: a one-sided flag's back is the mirrored show-through.
+                renderer, camera, controls, views: viewsFor({{ kind|tojson }}, true), tile: FLAG_TILE,
+                aim: (yaw, aspect) => {
+                    placeCamera({ dist: 1.0, yaw, aim: 0.5 }, aspect);
+                    // The light goes round with the camera, or the back is photographed in its own shade.
+                    sun.position.copy(sunAt).applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(yaw));
+                },
+                render: () => renderer.render(scene, camera),
+                name: {{ name|tojson }}, size: {{ size_label|tojson }},
+            });
+        } finally {
+            for (const guide of drawn) guide.line.visible = true;
+            sun.position.copy(sunAt);
+            sun.intensity = sunIntensity;
+        }
+    });
 
     /* ── Movement, and where it must stop ──
        THE BACK LAYER MOVES LIKE THE HERO, because that is what it is: the tour's own zoom and

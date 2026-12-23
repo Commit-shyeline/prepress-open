@@ -13,7 +13,7 @@ import { mergeVertices } from './BufferGeometryUtils.js';
 const maths = window.PrepressModelMap;          // model-map.js, a classic script the page loads first
 export const PAGE_CHANNEL = 3;                  // the attribute `uv3`
 
-/** Load the model: { root, meshes, faces, pageMaterial }. `faces` is one entry per UV island (or one per mesh
+/** Load the model: { root, meshes, faces, pageMaterial, backMaterial }. `faces` is one entry per UV island (or one per mesh
  * without UVs): { key, mesh, island, name, space, triangles, box } — `box` its UV box, for the automatic fit. */
 export async function loadProductModel(url, dracoPath) {
     const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(dracoPath));
@@ -47,7 +47,7 @@ export async function loadProductModel(url, dracoPath) {
                                                      ofTriangle: mesh.ofTriangle, island }) : null,
     })));
     const pageMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, metalness: 0 });
-    return { root: gltf.scene, meshes, faces, pageMaterial };
+    return { root: gltf.scene, meshes, faces, pageMaterial, backMaterial: pageMaterial.clone() };
 }
 
 /** Sit the model on the ground, centred on the origin, whatever origin the export used. Returns its size. */
@@ -59,8 +59,11 @@ export function groundModel(root) {
     return size;
 }
 
-/** Dress the model by `map` ({ faces: [{ mesh, island, affine }] }): every mapped island wears the page material,
- * every other triangle keeps the modeller's own. An empty map undresses it. */
+/** Dress the model by `map` ({ faces: [{ mesh, island, affine, side }] }): every mapped island wears the page material
+ * (`side: 'back'`: the back material, which wears a two-sided sheet's second page), every other triangle keeps the
+ * modeller's own. An empty map undresses it.
+ * shortcut: a mesh wears one side, read from its first face; split the material groups per side when a model
+ * carries both sides in one mesh. */
 export function dressModel(model, map) {
     const byMesh = new Map();
     for (const face of (map && map.faces) || []) {
@@ -92,7 +95,7 @@ export function dressModel(model, map) {
         geometry.clearGroups();
         geometry.addGroup(0, grouped.mappedTriangles * 3, 0);
         geometry.addGroup(grouped.mappedTriangles * 3, grouped.index.length - grouped.mappedTriangles * 3, 1);
-        mesh.node.material = [model.pageMaterial, mesh.original.material];
+        mesh.node.material = [faces[0].side === 'back' ? model.backMaterial : model.pageMaterial, mesh.original.material];
         mesh.order = grouped.order;
     }
 }
@@ -125,16 +128,17 @@ export function showShape(model, name) {
     }
 }
 
-/** Put `texture` (the page, top row first) on every dressed face. */
-export function wearPage(model, texture) {
+/** Put `texture` (the page, top row first) on every dressed face of `side` ('front' or 'back'). */
+export function wearPage(model, texture, side = 'front') {
     texture.flipY = false;                      // the glTF frame: v = 0 at the page's top, as model-map.js says
     texture.channel = PAGE_CHANNEL;
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
     // A texture still downloading uploads itself when its image lands; marking it now only warns.
     if (texture.image) texture.needsUpdate = true;
-    model.pageMaterial.map = texture;
-    model.pageMaterial.needsUpdate = true;
+    const material = side === 'back' ? model.backMaterial : model.pageMaterial;
+    material.map = texture;
+    material.needsUpdate = true;
 }
 
 /** A numbered checker, 8 × 8 cells with a letter row and a digit column: a mirrored or turned face shows at once,
