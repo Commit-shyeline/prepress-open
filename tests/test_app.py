@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -351,6 +352,19 @@ def test_a_pixel_bomb_is_refused_before_it_is_decoded(client):
     assert raster.is_raster(bomb) is True
 
 
+def test_a_password_protected_pdf_is_told_so_in_plain_words(client):
+    import pikepdf
+    plain = io.BytesIO()
+    pdf = pikepdf.new()
+    pdf.add_blank_page(page_size=(200, 200))
+    pdf.save(plain, encryption=pikepdf.Encryption(user="x", owner="y"))
+    answer = client.post("/api/check", data={"file": (io.BytesIO(plain.getvalue()), "locked.pdf")},
+                         content_type="multipart/form-data").get_json()
+    assert answer["recognised"] is False and answer["reason"] == "password"
+    assert answer["error"] == messages.DEFAULT_MESSAGES["password_protected"]
+    assert "hasłem" in answer["error"]
+
+
 def test_the_hold_evicts_the_oldest_when_full(monkeypatch):
     monkeypatch.setattr(app_module, "UPLOAD_HOLD_MAX_BYTES", 10)
     app_module._held_uploads.clear()
@@ -472,26 +486,171 @@ def test_a_raster_goes_straight_to_material_and_size(client):
     assert judged["preview_png"]
 
 
+# ── A rotation held as a flag: measured as a viewer shows it (plan 2.4) ─────────
+# A 100 × 200 mm banner with its 20 mm bleed is shown 140 × 240 mm. Its top 30 mm are left white:
+# artwork short of the bleed on ONE known edge, so a reading in the wrong frame names another.
+SHOWN_MM = (140, 240)
+SHOWN_PX_PER_MM = 5                                   # 127 DPI, which a JPEG stores exactly
+BLANK_TOP_MM = 30
+
+
+def _judged_as_banner(client, data, filename):
+    return client.post("/api/check", data={"file": (io.BytesIO(data), filename),
+                                           "material": "banner-frontlit-510",
+                                           "width": "100", "height": "200"},
+                       content_type="multipart/form-data").get_json()
+
+
+def _levels(answer):
+    return {check["id"]: check for check in answer["checks"]}
+
+
+def _png_rgb(encoded):
+    import base64
+
+    from PIL import Image
+    return Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGB")
+
+
+def _assert_blank_only_at_the_top(answer, tolerance_mm):
+    left, top, right, bottom = answer["measured"]["blank_edges_mm"]
+    assert abs(top - BLANK_TOP_MM) <= tolerance_mm
+    assert max(left, right, bottom) <= tolerance_mm
+
+
+def test_an_exif_rotated_photo_is_measured_the_way_it_is_shown(client):
+    """Stored landscape, shown portrait by EXIF orientation 6: size, bleed edge, resolution and the
+    preview the overlay is drawn on all read the portrait the customer sees."""
+    from PIL import Image, ImageDraw
+    shown = Image.new("RGB", (SHOWN_MM[0] * SHOWN_PX_PER_MM, SHOWN_MM[1] * SHOWN_PX_PER_MM), (20, 30, 120))
+    ImageDraw.Draw(shown).rectangle([0, 0, shown.width - 1, BLANK_TOP_MM * SHOWN_PX_PER_MM - 1], fill="white")
+    exif = Image.Exif()
+    exif[0x0112] = 6                                  # the viewer turns the stored frame 90° clockwise
+    holder = io.BytesIO()
+    shown.transpose(Image.Transpose.ROTATE_90).save(holder, format="JPEG", quality=95, exif=exif,
+                                                    dpi=(127, 127))
+    answer = _judged_as_banner(client, holder.getvalue(), "zdjecie.jpg")
+    assert [round(v) for v in answer["page_mm"]] == list(SHOWN_MM)
+    checks = _levels(answer)
+    assert checks["page_size"]["level"] == "green"
+    assert checks["orientation"]["code"] == "check.orientation.exif"   # still said: a RIP may not turn it
+    _assert_blank_only_at_the_top(answer, tolerance_mm=1.5)
+    assert answer["measured"]["min_dpi"] == 127.0
+    preview = _png_rgb(answer["preview_png"])
+    assert preview.height > preview.width
+    assert min(preview.getpixel((preview.width // 2, 2))) > 240       # the white strip, on top
+
+
+def _rotated_banner_pdf(inherited):
+    """The banner drawn landscape (240 × 140 mm) and turned upright by `/Rotate 90`: the white strip
+    on the content's LEFT is the shown TOP. Live text, a low-resolution picture and a TrimBox ride
+    along, so every frame the page is read in is tested at once."""
+    import pikepdf
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas as _canvas
+    pt = 72 / 25.4
+    buffer = io.BytesIO()
+    pdf = _canvas.Canvas(buffer, pagesize=(SHOWN_MM[1] * pt, SHOWN_MM[0] * pt))
+    pdf.setFillColorRGB(0.08, 0.12, 0.47)
+    pdf.rect(BLANK_TOP_MM * pt, 0, (SHOWN_MM[1] - BLANK_TOP_MM) * pt, SHOWN_MM[0] * pt, fill=1, stroke=0)
+    pdf.drawImage(ImageReader(Image.new("RGB", (4, 4), (230, 20, 20))), 60 * pt, 10 * pt, 60 * pt, 40 * pt)
+    pdf.setFillColorRGB(1, 1, 1)
+    pdf.setFont("Helvetica", 30)
+    pdf.drawString(130 * pt, 70 * pt, "il il")
+    pdf.showPage()
+    pdf.save()
+    with pikepdf.open(io.BytesIO(buffer.getvalue())) as document:
+        page = document.pages[0].obj
+        page.TrimBox = pikepdf.Array([20 * pt, 20 * pt, 220 * pt, 120 * pt])     # the netto, landscape
+        if inherited:
+            del page["/Rotate"]                       # reportlab writes /Rotate 0, which would shadow it
+            document.Root.Pages.Rotate = 90
+        else:
+            page.Rotate = 90
+        rotated = io.BytesIO()
+        document.save(rotated)
+    return rotated.getvalue()
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_a_page_turned_by_rotate_is_measured_the_way_it_is_shown(client, inherited):
+    """pdfium already rendered the turned page; now the size, the boxes and the image rectangles
+    are read in that frame too, and the overlay's rectangle lands on the picture it names."""
+    answer = _judged_as_banner(client, _rotated_banner_pdf(inherited), "baner.pdf")
+    assert [round(v) for v in answer["page_mm"]] == list(SHOWN_MM)
+    checks = _levels(answer)
+    assert checks["page_size"]["level"] == "green"
+    assert checks["declared_trim"]["level"] == "green"
+    assert checks["orientation"]["code"] == "check.orientation.pdf_rotate"
+    _assert_blank_only_at_the_top(answer, tolerance_mm=1.0)
+    # Glyph heights stay read off the file as sent: on the turned copy a glyph's box height is its
+    # width, and the 30 pt "il" would measure 2.4 mm instead of 7.6.
+    assert float(checks["text_height"]["values"]["smallest"]) > 5
+    [region] = checks["resolution"]["regions"]
+    preview = _png_rgb(answer["preview_png"])
+    px_per_mm = preview.width / answer["page_mm"][0]
+    red = [(x, y) for x in range(0, preview.width, 2) for y in range(0, preview.height, 2)
+           if preview.getpixel((x, y))[0] > 200 and preview.getpixel((x, y))[1] < 80]
+    drawn = [min(x for x, _ in red) / px_per_mm, min(y for _, y in red) / px_per_mm,
+             (max(x for x, _ in red) - min(x for x, _ in red)) / px_per_mm,
+             (max(y for _, y in red) - min(y for _, y in red)) / px_per_mm]
+    assert all(abs(a - b) <= 2 for a, b in zip(region, drawn)), (region, drawn)
+
+
+def test_an_upright_page_is_never_rewritten(client, monkeypatch):
+    """`/Rotate` 0 or 360, or none: the bytes judged are the bytes sent, exactly as before."""
+    import pikepdf
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("an upright page was flattened")
+    monkeypatch.setattr(identify, "upright", refuse)
+    for degrees in (None, 0, 360):
+        upright = _rotated_banner_pdf(inherited=False)
+        with pikepdf.open(io.BytesIO(upright)) as document:
+            if degrees is None:
+                del document.pages[0].obj["/Rotate"]
+            else:
+                document.pages[0].obj.Rotate = degrees
+            saved = io.BytesIO()
+            document.save(saved)
+        answer = _judged_as_banner(client, saved.getvalue(), "baner.pdf")
+        assert [round(v) for v in answer["page_mm"]] == [SHOWN_MM[1], SHOWN_MM[0]]
+        assert "orientation" not in _levels(answer)
+
+
 def test_the_bar_carries_the_status_pages_controls(client, monkeypatch):
-    """Guide, theme, login/logout and the burger — the same bar the shop's status page wears."""
+    """Guide, theme, login/logout and the menu dot — the same bar the shop's status page wears."""
     monkeypatch.setenv(app_module.SESSION_SECRET_ENV, SESSION_SECRET)
     monkeypatch.setenv(app_module.LOGIN_URL_ENV, "/status/?next={next}")
-    for path in ("/plik", "/"):
+    for path in ("/plik", "/", "/szablony"):
         body = client.get(path).get_data(as_text=True)
         for marker in ('id="tourBtn"', 'id="themeToggle"', 'id="loginBtn"', 'id="logoutBtn"',
-                       'id="brandBurger"', 'id="brandMenu"', 'window.PREPRESS_TOUR'):
+                       'id="brandDot"', 'id="brandMenu"', 'window.PREPRESS_TOUR'):
             assert marker in body, (path, marker)
         assert 'const GATED = true;' in body
         assert '"/status/?next={next}"' in body
 
 
+def test_the_hero_pictures_are_the_shops_and_optional(client, monkeypatch, tmp_path):
+    """A bare install has no pictures; a configured directory serves only the named slots."""
+    assert client.get("/hero/whole").status_code == 404
+    assert "/hero/" not in client.get("/plik").get_data(as_text=True)
+    (tmp_path / "hero.webp").write_bytes(b"RIFF")
+    monkeypatch.setenv(app_module.HERO_DIR_ENV, str(tmp_path))
+    assert client.get("/hero/whole").data == b"RIFF"
+    assert client.get("/hero/left").status_code == 404
+    assert client.get("/hero/..%2Fhero").status_code == 404
+    assert "/hero/whole?v=" in client.get("/plik").get_data(as_text=True)
+
+
 def test_the_shops_guide_is_linked_only_when_configured(client, monkeypatch):
     """The guide is the shop's document, so a bare install links nothing."""
     guide = "/status/jak-przygotowac-plik.pdf"
-    for path in ("/plik", "/"):
+    for path in ("/plik", "/", "/szablony"):
         assert guide not in client.get(path).get_data(as_text=True), path
     monkeypatch.setenv(app_module.GUIDE_URL_ENV, guide)
-    for path in ("/plik", "/"):
+    for path in ("/plik", "/", "/szablony"):
         assert f'href="{guide}"' in client.get(path).get_data(as_text=True), path
 
 
@@ -499,7 +658,14 @@ def test_the_pages_stay_reachable_behind_the_gate(client, monkeypatch):
     """A visitor who followed a link meets the page and is told to log in — not a bare 401."""
     monkeypatch.setenv(app_module.SESSION_SECRET_ENV, SESSION_SECRET)
     assert client.get("/plik").status_code == 200
-    assert client.get("/").status_code == 200
+    assert client.get("/szablony").status_code == 200
+
+
+def test_the_landing_page_is_the_checker_and_asks_for_a_login_only_with_a_file(client, monkeypatch):
+    monkeypatch.setenv(app_module.SESSION_SECRET_ENV, SESSION_SECRET)
+    landing = client.get("/").get_data(as_text=True)
+    assert 'id="drop"' in landing and 'id="loginPrompt"' in landing
+    assert "setTimeout(goToLogin" not in landing
 
 
 # ── Mounted under a path ────────────────────────────────────────────────────
@@ -523,7 +689,7 @@ def test_unmounted_pages_carry_no_prefix(client):
 # ── The customer surface needs no login ─────────────────────────────────────
 
 def test_the_generator_page_and_material_list_are_open(client):
-    assert client.get("/").status_code == 200
+    assert client.get("/szablony").status_code == 200
     body = client.get("/api/materials").get_json()
     assert body["materials"][0]["id"] == "banner-frontlit-510"
     # The rules are public on purpose: a customer choosing a material should see what it demands.
@@ -817,6 +983,19 @@ def test_the_panel_is_DISABLED_when_no_token_is_configured(client, monkeypatch):
     assert b"Panel wy" in client.get("/admin").data
 
 
+def test_the_admin_page_groups_the_severity_controls_under_four_headings(client):
+    page = client.get("/admin").get_data(as_text=True)
+    for heading in ("Rozmiar i spad", "Kolor", "Plik PDF", "Nazwa i format"):
+        assert f"title: '{heading}'" in page
+    assert "dotyczy też plików TIFF, JPG i PNG" in page
+
+
+def test_the_admin_page_loads_the_rule_level_script(client):
+    page = client.get("/admin").get_data(as_text=True)
+    assert "rule-levels.js" in page
+    assert client.get("/static/rule-levels.js").status_code == 200
+
+
 def test_an_admin_can_add_edit_and_remove_a_material(client):
     headers = {"X-Admin-Token": TOKEN}
     added = client.post("/api/admin/materials", headers=headers, json={"material": {
@@ -921,6 +1100,8 @@ def test_an_admin_can_read_the_rules_with_the_wording_each_one_uses(client):
     assert "off" in listed["levels"]
     assert "RGB" in listed["labels"]["colour_mode"]
     assert listed["overrides"] == {}
+    assert listed["groups"]["colour_mode"] == "colour"
+    assert set(listed["groups"]) == set(listed["rule_ids"])
 
 
 def test_a_reworded_rule_relabels_its_own_control(client):
@@ -985,6 +1166,29 @@ def test_a_silenced_rule_stops_appearing_in_a_real_check(client):
     client.post("/api/admin/rules", headers={"X-Admin-Token": TOKEN},
                 json={"rules": {"fonts": "off"}})
     assert font_findings() == []
+
+
+def test_a_materials_own_level_changes_a_real_check_and_a_bad_payload_is_a_400(client):
+    headers = {"X-Admin-Token": TOKEN}
+    pdf = _painted_over(client.post("/api/template", json={"items": [
+        {"material": "banner-frontlit-510", "width": "100", "height": "200", "unit": "cm"}]}).data)
+
+    def font_level():
+        answer = client.post("/api/check", data={"file": (io.BytesIO(pdf), "szablon.pdf")},
+                             content_type="multipart/form-data").get_json()
+        return [c["level"] for c in answer["checks"] if c["id"] == "fonts"]
+
+    assert font_level() == ["amber"]
+    saved = client.post("/api/admin/materials", headers=headers,
+                        json={"material": dict(BANNER, rule_levels={"fonts": "red"})})
+    assert saved.status_code == 200 and saved.get_json()["material"]["rule_levels"] == {"fonts": "red"}
+    assert font_level() == ["red"]
+    # The shop silencing the rule does not overrule the material's own choice.
+    client.post("/api/admin/rules", headers=headers, json={"rules": {"fonts": "off"}})
+    assert font_level() == ["red"]
+    bad = client.post("/api/admin/materials", headers=headers,
+                      json={"material": dict(BANNER, rule_levels="red")})
+    assert bad.status_code == 400
 
 
 def test_finished_size_is_the_price_list_size_not_the_hem():
@@ -1183,3 +1387,134 @@ def test_the_three_scenes_share_one_shot_frame_helper():
         with open(os.path.join(templates, name), encoding="utf-8") as handle:
             page = handle.read()
         assert "shot-frame.js" in page and "const toPx" not in page, name
+
+
+# ── The flag tunnel through the HTTP surface (docs/plan-finishing-options.md steps 9, 12, 13) ──
+
+FLAG = {"id": "flag-polyester-117", "name": "Flag polyester 117 g", "bleed_mm": 15, "safe_mm": 60,
+        "min_dpi": 100, "max_width_mm": 1600, "colour": "cmyk", "notes": "", "spec_position": "margin",
+        "finishing": {"tunnel": {"widths_mm": [50, 90], "sides": ["left", "top"]}}}
+FLAG_SIZE = {"material": "flag-polyester-117", "width": "800", "height": "2500"}
+LEFT_TUNNEL = {"tunnel_left_mm": "90"}
+BUSY_BLOCK_MM = 40
+
+
+@pytest.fixture
+def flag_client(client):
+    materials.save_all([BANNER, FLAG], materials.DEFAULT_STORE)
+    materials.load(force=True)
+    return client
+
+
+def _flag_artwork(page_mm, block_left_mm, pages=1):
+    """A page of `page_mm` with one busy block BUSY_BLOCK_MM wide, `block_left_mm` from the page's left."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas as _canvas
+    from test_regions import _checker_image
+
+    pt = 72 / 25.4
+    buffer = io.BytesIO()
+    pdf = _canvas.Canvas(buffer, pagesize=(page_mm[0] * pt, page_mm[1] * pt))
+    for _ in range(pages):
+        pdf.drawImage(ImageReader(_checker_image()), block_left_mm * pt, page_mm[1] / 2 * pt,
+                      width=BUSY_BLOCK_MM * pt, height=200 * pt)
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+def _free_check(client, pdf_bytes, **form):
+    answer = client.post("/api/check", data={"file": (io.BytesIO(pdf_bytes), "flaga.pdf"), **form},
+                         content_type="multipart/form-data")
+    assert answer.status_code == 200, answer.get_json()
+    return answer.get_json()
+
+
+def _safe_level(answer):
+    return {c["id"]: c for c in answer["checks"]}["safe_area"]["level"]
+
+
+def test_the_tunnel_fields_grow_the_cut_and_the_page_outside_the_typed_size(flag_client):
+    answer = flag_client.post("/api/resolve", json={**FLAG_SIZE, "unit": "mm", "tunnel_left_mm": "90",
+                                                    "tunnel_top_mm": "90"}).get_json()
+    assert answer["item"]["netto_mm"] == [890, 2590]
+    assert answer["item"]["brutto_mm"] == [920, 2620]
+    assert answer["item"]["sewn_sides_mm"] == {"left": 90, "top": 90, "right": 0, "bottom": 0}
+    assert "tunel" in answer["describe"]
+
+
+def test_a_tunnel_the_material_does_not_offer_is_refused_in_polish(flag_client):
+    for payload in ({**FLAG_SIZE, "tunnel_left_mm": "400"},                       # width not offered
+                    {**FLAG_SIZE, "tunnel_right_mm": "90"},                       # side not offered
+                    {"material": "banner-frontlit-510", "width": "800", "height": "900",
+                     "tunnel_left_mm": "90"}):                                    # no tunnel at all
+        answer = flag_client.post("/api/resolve", json={**payload, "unit": "mm"})
+        assert answer.status_code == 400, payload
+        assert answer.get_json()["code"] == "tunnel_not_offered"
+        assert "nie jest dostępny" in answer.get_json()["error"]
+
+
+def test_the_downloaded_tunnel_template_is_stamped_with_the_tunnel(flag_client):
+    item = {**FLAG_SIZE, "unit": "mm", "tunnel_left_mm": "90", "tunnel_top_mm": "90"}
+    resolved = flag_client.post("/api/resolve", json=item).get_json()
+    sheet = flag_client.post("/api/template", json={"items": [item]}).data
+    stamp = identify.read_stamp(sheet, 0)["stamp"]
+    assert stamp["netto_mm"] == [890, 2590]
+    assert stamp["sewn_sides_mm"]["left"] == 90 and stamp["finishing"] == {"tunnel": {"left": 90, "top": 90}}
+    assert list(identify.page_size_mm(sheet, 0)) == pytest.approx(resolved["page_mm"], abs=0.5)
+
+
+def test_the_free_road_measures_the_safe_area_from_the_flags_edge(flag_client):
+    """Artwork 80 mm in from the cut: inside the 90 mm tunnel plus the 60 mm margin, outside the plain 60."""
+    block_left = 15 + 80                                       # bleed + 80 mm from the cut
+    with_tunnel = _free_check(flag_client, _flag_artwork((920, 2530), block_left),
+                              **FLAG_SIZE, **LEFT_TUNNEL)
+    assert with_tunnel["expected"]["netto_mm"] == [890, 2500]
+    assert _safe_level(with_tunnel) != "green"
+    without = _free_check(flag_client, _flag_artwork((830, 2530), block_left), **FLAG_SIZE)
+    assert _safe_level(without) == "green"
+
+
+def test_the_back_of_a_free_size_flag_is_judged_with_the_tunnel_mirrored(flag_client):
+    page = (920, 2530)
+    near_right = page[0] - 15 - 80 - BUSY_BLOCK_MM
+    back = _free_check(flag_client, _flag_artwork(page, near_right), **FLAG_SIZE, **LEFT_TUNNEL, side="back")
+    assert back["expected"]["sewn_sides_mm"]["right"] == 90 and back["expected"]["sewn_sides_mm"]["left"] == 0
+    assert back["expected"]["safe_sides_mm"]["right"] == 150 and back["expected"]["safe_sides_mm"]["left"] == 60
+    # The customer's choice stays in the front frame, for the settings card.
+    assert back["expected"]["finishing"] == {"tunnel": {"left": 90}}
+    assert _safe_level(back) != "green"
+    near_left = _free_check(flag_client, _flag_artwork(page, 15 + 80), **FLAG_SIZE, **LEFT_TUNNEL, side="back")
+    assert _safe_level(near_left) == "green"
+
+
+def test_a_stamp_read_off_the_file_is_never_mirrored_again(flag_client):
+    """Only a stamp WE build is mirrored for side=back; a file's own stamp already says which side it is."""
+    sheet = flag_client.post("/api/template", json={"items": [{**FLAG_SIZE, "unit": "mm", **LEFT_TUNNEL}]}).data
+    answer = _free_check(flag_client, sheet, side="back")
+    assert answer["expected"]["sewn_sides_mm"]["left"] == 90
+
+
+def test_without_a_tunnel_the_free_road_answers_byte_for_byte_as_before(client):
+    sheet = client.post("/api/template", json={"items": [
+        {"material": "banner-frontlit-510", "width": "100", "height": "50", "unit": "cm"}]}).data
+    size = {"material": "banner-frontlit-510", "width": "1000", "height": "500"}
+    token = _free_check(client, sheet, **size)["token"]
+    empty_fields = {field: "" for field in ("tunnel_left_mm", "tunnel_top_mm", "tunnel_right_mm",
+                                            "tunnel_bottom_mm")}
+    bodies = [client.post(f"/api/recheck/{token}", data={**size, **extra},
+                          content_type="multipart/form-data").get_data() for extra in ({}, empty_fields)]
+    assert bodies[0] == bodies[1]
+
+
+def test_a_batch_carries_the_tunnel_to_every_page(flag_client):
+    pdf = _flag_artwork((920, 2620), 400, pages=2)
+    answer = _free_check(flag_client, pdf, **FLAG_SIZE, tunnel_left_mm="90", tunnel_top_mm="90", pages="all")
+    assert [page["expected"]["netto_mm"] for page in answer["pages"]] == [[890, 2590], [890, 2590]]
+    assert all(page["expected"]["finishing"] == {"tunnel": {"left": 90, "top": 90}} for page in answer["pages"])
+
+
+@pytest.mark.parametrize("path", ["/plik", "/szablony"])
+def test_both_pages_load_the_shared_tunnel_picker(client, path):
+    page = client.get(path).get_data(as_text=True)
+    assert "finishing-fields.js" in page and 'id="tunnelBox"' in page

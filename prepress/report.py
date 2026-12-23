@@ -154,6 +154,12 @@ def build_pdf(payload, brand="prepress-open"):
             for row in _wrap(pdf, check["detail"], 9, width - 14):
                 pdf.drawString(x_text, y - 9, row)
                 y -= 12
+        if check.get("fix"):
+            pdf.setFillColorRGB(0.14, 0.15, 0.18)
+            pdf.setFont(font, 9)
+            for row in _wrap(pdf, "Jak poprawić: " + check["fix"], 9, width - 14):
+                pdf.drawString(x_text, y - 9, row)
+                y -= 12
         y -= 6
 
     overlay = payload.get("overlay_png")

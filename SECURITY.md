@@ -25,8 +25,11 @@ the preview picture.
 | Text glyphs measured              | 20 000                               | `measure.MAX_CHARS_MEASURED`            |
 | Content-stream operators walked   | 2 000 000 per page, forms included   | `outline.MAX_OPERATORS_WALKED`          |
 | Form XObject nesting              | 4                                    | `outline.MAX_FORM_DEPTH`                |
+| Annotations read per page         | 500                                  | `identify.MAX_ANNOTATIONS_READ`         |
+| Page-tree depth (inherited `/Rotate`) | 16                               | `identify.MAX_PAGE_TREE_DEPTH`          |
 | Held uploads (re-check)           | 1.5 GB total, 30 min, oldest evicted | `app.UPLOAD_HOLD_MAX_BYTES`             |
-| Report body                       | 12 MB, 200 rows, strings capped      | `api_report`                            |
+| Report body                       | 12 MB, 500 rows, strings capped      | `api_report`                            |
+| Batch check (`pages=all`)         | 50 pages, 30 s of judging per request | `app.MAX_BATCH_PAGES`, `app.BATCH_TIME_BUDGET_SECONDS` |
 
 Every parser call that can fail is wrapped: an unreadable file is an ANSWER (`recognised: false`),
 never a traceback.

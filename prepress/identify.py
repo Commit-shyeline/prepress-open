@@ -11,7 +11,9 @@ defect — `identify` says so plainly and the caller falls back to measuring geo
 pretending it knows.
 """
 import json
+from itertools import islice
 
+from . import PDFIUM_LOCK
 from .generate import STAMP_KEY, STAMP_VERSION
 
 
@@ -75,9 +77,12 @@ def stamped_geometry(stamp):
         "bleed_mm": bleed,
         "safe_mm": safe,
         # What finishing eats per side, and the resulting total inset. Present only when the shop
-        # set them. The measurement layer still works from the smallest — see measure.measure.
-        "sewn_sides_mm": stamp.get("sewn_sides_mm"),
-        "safe_sides_mm": stamp.get("safe_total_sides_mm"),
+        # set them; measure._ring_depths_mm checks each side against its own total. A BACK page
+        # is printed mirrored, so its tunnel sits on the other side of the file.
+        "sewn_sides_mm": _mirror_sides(stamp.get("sewn_sides_mm"), stamp.get("mirrored")),
+        "safe_sides_mm": _mirror_sides(stamp.get("safe_total_sides_mm"), stamp.get("mirrored")),
+        # The order's choice, in the FRONT frame: what the customer asked for, for the settings card.
+        "finishing": stamp.get("finishing"),
         "scale": scale,
         # Page furniture, not artwork. The template page is brutto/scale PLUS this, so the checker
         # has to know about it — otherwise a perfectly correct return fails its own size rule.
@@ -87,6 +92,13 @@ def stamped_geometry(stamp):
         # Present only on templates generated from an imported production file.
         "template": stamp.get("template"),
     }
+
+
+def _mirror_sides(sides, mirrored):
+    """Per-side values as they fall on a mirrored page: left and right trade places."""
+    if not sides or not mirrored:
+        return sides
+    return {**sides, "left": sides.get("right"), "right": sides.get("left")}
 
 
 def printed_token(pdf_bytes, page_index=0):
@@ -100,13 +112,14 @@ def printed_token(pdf_bytes, page_index=0):
     import pypdfium2
 
     try:
-        document = pypdfium2.PdfDocument(io.BytesIO(pdf_bytes))
-        try:
-            if page_index >= len(document):
-                return None
-            text = document[page_index].get_textpage().get_text_bounded()
-        finally:
-            document.close()
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(io.BytesIO(pdf_bytes))
+            try:
+                if page_index >= len(document):
+                    return None
+                text = document[page_index].get_textpage().get_text_bounded()
+            finally:
+                document.close()
     except Exception:                               # noqa: BLE001 — no text layer = no token
         return None
     match = re.search(r"prepress-open:([A-Za-z0-9_-]{4,32})", text or "")
@@ -123,7 +136,8 @@ def page_size_mm(pdf_bytes, page_index=0):
 
 
 def declared_boxes_mm(pdf_bytes, page_index=0):
-    """Every page box the file DECLARES, in millimetres: media, crop, bleed, trim, art.
+    """Every page box the file DECLARES, as (width, height) in millimetres: media, crop, bleed, trim,
+    art.
 
     Worth reading rather than inferring. A designer who set their document up properly declares a
     TrimBox, and that is a stronger statement of intent than the page size alone — page size says
@@ -134,9 +148,15 @@ def declared_boxes_mm(pdf_bytes, page_index=0):
     Only present boxes are returned; roughly one real file in six declares any (measured on the
     in-house corpus), so absence is normal and must not read as an error.
     """
+    return box_sizes_mm(declared_box_rects_mm(pdf_bytes, page_index))
+
+
+def declared_box_rects_mm(pdf_bytes, page_index=0):
+    """The same boxes WHERE they sit, as (left, bottom, right, top) in millimetres: whether one box
+    lies inside another is a question about positions, which the sizes cannot answer."""
     import pikepdf
 
-    boxes = {}
+    rects = {}
     with pikepdf.open(_stream(pdf_bytes)) as pdf:
         page = pdf.pages[page_index]
         for attribute in ("mediabox", "cropbox", "bleedbox", "trimbox", "artbox"):
@@ -144,12 +164,86 @@ def declared_boxes_mm(pdf_bytes, page_index=0):
             if raw is None:
                 continue
             try:
-                values = [float(v) for v in raw]
+                x0, y0, x1, y1 = (float(v) * 25.4 / 72 for v in raw)
             except (TypeError, ValueError):
                 continue
-            boxes[attribute] = ((values[2] - values[0]) * 25.4 / 72,
-                                (values[3] - values[1]) * 25.4 / 72)
-    return boxes
+            rects[attribute] = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    return rects
+
+
+def box_sizes_mm(rects):
+    return {name: (right - left, top - bottom) for name, (left, bottom, right, top) in rects.items()}
+
+
+# Annotations that are links or their pop-up windows are everywhere (Word and InDesign exports carry
+# many) and print as nothing, so they say nothing.
+QUIET_ANNOTATIONS = ("/Link", "/Popup")
+# Annotations read per page: a hostile file cannot make the list endless.
+MAX_ANNOTATIONS_READ = 500
+# How far up the page tree `/Rotate` is looked for (it is inheritable).
+MAX_PAGE_TREE_DEPTH = 16
+
+
+def judged_page_facts(pdf_bytes, page_index=0):
+    """What the JUDGED page carries that a RIP may treat differently from a viewer: its rotation flag
+    and any comment, stamp or form field. Read per page, like the boxes — page 1 used to answer for
+    every page. Read off the file AS SENT: `upright`'s copy no longer carries the flag."""
+    import pikepdf
+
+    with pikepdf.open(_stream(pdf_bytes)) as pdf:
+        page = pdf.pages[page_index].obj
+        return {"page_rotate": _page_rotation(page), "annotations_found": _has_markup(pdf, page)}
+
+
+def _page_rotation(page):
+    """The page's `/Rotate` in degrees, own or inherited, 0 when it has none."""
+    node = page
+    for _level in range(MAX_PAGE_TREE_DEPTH):
+        if node is None:
+            break
+        rotate = node.get("/Rotate")
+        if rotate is not None:
+            try:
+                return int(rotate) % 360
+            except (TypeError, ValueError):
+                return 0
+        node = node.get("/Parent")
+    return 0
+
+
+def upright(pdf_bytes, page_index=0):
+    """The file with the judged page's `/Rotate` applied to its content, boxes and annotations and
+    the flag cleared (QPDF's flattenRotation): the page in the frame pdfium renders and a viewer
+    shows. Every number read off the boxes or the content stream then agrees with the render — a
+    `/Rotate 90` page was sized in one frame and inked in the other (plan section 2.4).
+
+    Falls back to the bytes as sent when the file will not flatten: that is the old frame, and
+    `check_orientation` still says the flag is there."""
+    import io
+
+    import pikepdf
+
+    try:
+        with pikepdf.open(_stream(pdf_bytes)) as pdf:
+            pdf.pages[page_index].flatten_rotation()
+            flattened = io.BytesIO()
+            pdf.save(flattened)
+            return flattened.getvalue()
+    except Exception:                               # noqa: BLE001 — unflattened is still a verdict
+        return pdf_bytes
+
+
+def _has_markup(pdf, page):
+    """A comment, stamp or form field on the page, or any field in the document's form."""
+    try:
+        for annotation in islice(page.get("/Annots", []), MAX_ANNOTATIONS_READ):
+            if str(annotation.get("/Subtype")) not in QUIET_ANNOTATIONS:
+                return True
+        form = pdf.Root.get("/AcroForm")
+        fields = form.get("/Fields") if form is not None else None
+        return fields is not None and len(fields) > 0
+    except Exception:                               # noqa: BLE001 — an odd annotation is not a verdict
+        return False
 
 
 def _stream(pdf_bytes):

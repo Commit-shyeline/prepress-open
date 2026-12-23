@@ -27,6 +27,7 @@ import math
 import os
 import re
 import unicodedata
+from itertools import islice
 
 # A PDF exported from an office application is almost never artwork, and magic bytes cannot catch it —
 # a Word document saved as PDF *is* a valid PDF. The producer metadata is the reliable tell, and in
@@ -41,6 +42,11 @@ OFFICE_PRODUCERS = ("word", "excel", "powerpoint", "microsoft print to pdf", "li
 TECHNICAL_SPOT_MARKERS = ("cut", "contour", "crease", "fold", "drill", "perf", "regmark",
                           "register", "kiss", "score", "szyci", "tunel", "obszyci", "drzewiec",
                           "cięc", "ciec", "zagięc", "zagiec")
+
+# Colorants that are real inks but must NOT be converted to CMYK: white and varnish are printed as
+# their own layer, and flattening them deletes it. Checked after the technical markers, so "Cut White"
+# stays technical. Never "lack": it matches "black".
+SPECIAL_SPOT_MARKERS = ("white", "biał", "bial", "varnish", "lakier", "primer")
 
 # Names that mark the cutting path specifically. A Crease or a Drill is technical but is not the cut.
 CUT_SPOT_MARKERS = ("cut", "contour")
@@ -65,6 +71,35 @@ MAX_XOBJECT_DEPTH = 4
 # What `/N` on an ICC profile means, which is the only way to tell an RGB profile from a CMYK one.
 ICC_COMPONENTS = {1: "Gray", 3: "RGB", 4: "CMYK"}
 
+# Every way a file says "grey only": the device space, the calibrated one, and a grey ICC profile.
+GRAY_COLOUR_SPACES = frozenset({"DeviceGray", "CalGray", "ICCBased(Gray)"})
+
+# Raster modes with a colour table: at most 256 colours, which steps visibly on a large print.
+PALETTE_RASTER_MODES = frozenset({"P", "PA"})
+
+# Illustrator files are PDF inside and take the PDF road, so `.ai` is a PDF's other honest extension.
+PDF_EXTENSIONS = ("pdf", "ai")
+# EXIF orientation values that really turn or mirror a picture; 0 (a real JPEG carries it) and
+# anything above 8 are invalid, and nothing turns them (`raster.SHOWN_FROM_STORED` maps 2–8 only).
+EXIF_TURNED_ORIENTATIONS = frozenset(range(2, 9))
+# Pillow names a phone photo with a multi-picture block "MPO"; its extension is still .jpg.
+SAME_EXTENSIONS_AS = {"MPO": "JPEG"}
+
+# The 14 fonts every RIP carries, so a PDF may leave them out: our own reportlab spec strip uses
+# Helvetica unembedded. The entries are exact names, not stems — "TimesNewRoman" is NOT one of them.
+STANDARD_PDF_FONTS = frozenset({
+    "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+    "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+    "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic", "Symbol", "ZapfDingbats"})
+# Where a font descriptor keeps the font program itself, per font technology.
+FONT_PROGRAM_KEYS = ("/FontFile", "/FontFile2", "/FontFile3")
+
+# How many optional-content groups (layers) are read, so a hostile file cannot make a list endless.
+MAX_LAYER_GROUPS = 200
+
+# Blend modes that paint as if there were no blending.
+PLAIN_BLEND_MODES = ("/Normal", "/Compatible")
+
 _PDF_NAME_ESCAPE = re.compile(r"#([0-9A-Fa-f]{2})")
 
 # The operators that actually SHOW text. A `/Font` resource only proves a font is available, and
@@ -82,8 +117,11 @@ def facts(pdf_bytes, filename="", max_pages=MAX_PAGES_READ):
     import pikepdf
 
     result = {"readable": False, "reason": "", "pages": 0, "producer": "", "creator": "",
-              "fonts": [], "colour_spaces": [], "spot_names": [], "overprint": False,
-              "shows_text": False}
+              "fonts": [], "colour_spaces": [], "spot_names": [], "special_inks": [],
+              "overprint": False, "shows_text": False, "uses_registration": False,
+              "content_format": None, "fonts_not_embedded": [], "transparency": False,
+              "sixteen_bit": False, "layers_hidden": [], "layers_non_printing": [],
+              "encryption": None, "pdf_version": None, "output_intent": None}
     result.update(filename_facts(filename))
     try:
         with pikepdf.open(_stream(pdf_bytes)) as pdf:
@@ -91,18 +129,30 @@ def facts(pdf_bytes, filename="", max_pages=MAX_PAGES_READ):
             info = pdf.docinfo or {}
             result["producer"] = _text(info.get("/Producer"))
             result["creator"] = _text(info.get("/Creator"))
-            fonts, spaces, spots = set(), set(), set()
-            overprint = shows_text = False
+            fonts, spaces, spots, unembedded = set(), set(), set(), set()
+            overprint = shows_text = uses_registration = transparency = sixteen_bit = False
             for page in list(pdf.pages)[:max_pages]:
                 resources = page.obj.get("/Resources")
                 found = _read_resources(resources, set(), 0)
                 fonts |= found["fonts"]
+                unembedded |= found["fonts_not_embedded"]
+                transparency = transparency or found["transparency"]
+                sixteen_bit = sixteen_bit or found["sixteen_bit"]
                 spaces |= found["colour_spaces"]
                 spots |= found["spot_names"]
                 overprint = overprint or found["overprint"]
+                uses_registration = uses_registration or found["registration"]
                 shows_text = shows_text or _shows_text(page.obj, resources, 0, set())
+            hidden, non_printing = _layer_states(pdf)
             result.update(readable=True, fonts=sorted(fonts), colour_spaces=sorted(spaces),
-                          spot_names=sorted(spots), overprint=overprint, shows_text=shows_text)
+                          spot_names=sorted(spots), special_inks=special_spots(sorted(spots)),
+                          overprint=overprint, shows_text=shows_text,
+                          uses_registration=uses_registration, content_format="PDF",
+                          fonts_not_embedded=sorted(unembedded), transparency=transparency,
+                          sixteen_bit=sixteen_bit, layers_hidden=hidden,
+                          layers_non_printing=non_printing, encryption=_encryption_state(pdf),
+                          pdf_version=str(pdf.pdf_version),
+                          output_intent=_output_condition(pdf, info))
     except pikepdf.PasswordError:
         result["reason"] = "password"
     except Exception as error:                      # noqa: BLE001 — a bad upload is a verdict
@@ -122,32 +172,44 @@ def filename_facts(filename):
     return {"extension": os.path.splitext(filename or "")[1].lstrip(".").lower(),
             "has_diacritics": _has_diacritics(stem),
             "extra_dots": "." in stem,
+            "has_spaces": " " in stem,
             # What the NAME claims the size is, in mm as read; the check reconciles the unit.
             "named_size_mm": list(named) if named else None,
             "named_unit_stated": stated}
 
 
 def _has_diacritics(text):
-    """True if any letter carries a diacritic (ą, ó, ł …)."""
-    return any(unicodedata.combining(character)
+    """True if the name holds a diacritic (ą, ó) or any non-ASCII letter (ł, ø, Cyrillic).
+
+    Both halves are needed: `ł` has no decomposition, so only the letter test sees it, and a name
+    already decomposed (a + combining ogonek, as macOS writes it) is only seen by the combining test.
+    """
+    return any(unicodedata.combining(character) or (not character.isascii() and character.isalpha())
                for character in unicodedata.normalize("NFD", text))
 
 
 def _read_resources(resources, visited, depth):
-    """Fonts, colour spaces, colorants and overprint from one /Resources dictionary and, one level
-    down, from every Form XObject it places."""
-    found = {"fonts": set(), "colour_spaces": set(), "spot_names": set(), "overprint": False}
+    """Fonts, colour spaces, colorants, overprint, transparency and 16-bit images from one /Resources
+    dictionary and, one level down, from every Form XObject it places."""
+    found = {"fonts": set(), "colour_spaces": set(), "spot_names": set(), "overprint": False,
+             "registration": False, "fonts_not_embedded": set(), "transparency": False,
+             "sixteen_bit": False}
     if resources is None or depth > MAX_XOBJECT_DEPTH:
         return found
 
     for name, font in _entries(resources, "/Font"):
-        found["fonts"].add(_font_name(font, name))
+        label = _font_name(font, name)
+        found["fonts"].add(label)
+        if not _font_is_embedded(font, label):
+            found["fonts_not_embedded"].add(label)
     for _name, space in _entries(resources, "/ColorSpace"):
         _classify_colour_space(space, found)
     for _name, state in _entries(resources, "/ExtGState"):
         try:
             if bool(state.get("/OP")) or bool(state.get("/op")):
                 found["overprint"] = True
+            if _declares_transparency(state):
+                found["transparency"] = True
         except Exception:                           # noqa: BLE001 — one bad state is not a verdict
             continue
     for _name, xobject in _entries(resources, "/XObject"):
@@ -155,6 +217,9 @@ def _read_resources(resources, visited, depth):
             subtype = str(xobject.get("/Subtype"))
             if subtype == "/Image":
                 _classify_colour_space(xobject.get("/ColorSpace"), found)
+                found["transparency"] = found["transparency"] or xobject.get("/SMask") is not None
+                found["sixteen_bit"] = (found["sixteen_bit"]
+                                        or int(xobject.get("/BitsPerComponent", 0)) == 16)
                 continue
             key = _identity(xobject)
             if subtype == "/Form" and key not in visited:
@@ -164,9 +229,90 @@ def _read_resources(resources, visited, depth):
                 found["colour_spaces"] |= nested["colour_spaces"]
                 found["spot_names"] |= nested["spot_names"]
                 found["overprint"] = found["overprint"] or nested["overprint"]
+                found["registration"] = found["registration"] or nested["registration"]
+                found["fonts_not_embedded"] |= nested["fonts_not_embedded"]
+                found["transparency"] = found["transparency"] or nested["transparency"]
+                found["sixteen_bit"] = found["sixteen_bit"] or nested["sixteen_bit"]
         except Exception:                           # noqa: BLE001 — skip an unreadable xobject
             continue
     return found
+
+
+def _font_is_embedded(font, name):
+    """Whether the file carries the font program. Type 3 fonts are drawings, so they always do; a
+    Type 0 font keeps its descriptor on its descendant. Unreadable counts as embedded: an accusation
+    needs evidence."""
+    try:
+        subtype = str(font.get("/Subtype"))
+        if subtype == "/Type3" or name in STANDARD_PDF_FONTS:
+            return True
+        if subtype == "/Type0":
+            font = font.get("/DescendantFonts")[0]
+        descriptor = font.get("/FontDescriptor")
+        return descriptor is not None and any(key in descriptor for key in FONT_PROGRAM_KEYS)
+    except Exception:                               # noqa: BLE001
+        return True
+
+
+def _declares_transparency(state):
+    """An ExtGState that makes later painting see-through: opacity under 1, a soft mask, or a blend
+    mode. Reads what the file declares, not what is drawn — the limit overprint has too."""
+    soft_mask, blend = state.get("/SMask"), state.get("/BM")
+    return (float(state.get("/ca", 1)) < 1 or float(state.get("/CA", 1)) < 1
+            or (soft_mask is not None and str(soft_mask) != "/None")
+            or (blend is not None and str(blend) not in PLAIN_BLEND_MODES))
+
+
+def _layer_states(pdf):
+    """(hidden, non_printing): names of the optional-content groups the file switches off for the
+    screen, and of the visible ones it excludes from printing. Our own guides layer is left out — the
+    template-guides rule already speaks for it."""
+    from .from_template import GUIDES_LAYER_NAME
+
+    try:
+        properties = pdf.Root.get("/OCProperties")
+        if properties is None:
+            return [], []
+        default = properties.get("/D")
+        switched_off = {_identity(group) for group in
+                        islice(default.get("/OFF", []) if default is not None else [],
+                               MAX_LAYER_GROUPS)}
+        hidden, non_printing = [], []
+        for group in islice(properties.get("/OCGs", []), MAX_LAYER_GROUPS):
+            name = str(group.get("/Name", ""))
+            if name == GUIDES_LAYER_NAME:
+                continue
+            if _identity(group) in switched_off:
+                hidden.append(name)
+            elif not _prints(group):
+                non_printing.append(name)
+        return hidden, non_printing
+    except Exception:                               # noqa: BLE001 — odd layer data is not a verdict
+        return [], []
+
+
+def _prints(group):
+    usage = group.get("/Usage")
+    printing = usage.get("/Print") if usage is not None else None
+    return printing is None or str(printing.get("/PrintState")) != "/OFF"
+
+
+def _encryption_state(pdf):
+    """None when not encrypted; "restricted" when high-resolution printing is not allowed."""
+    if not pdf.is_encrypted:
+        return None
+    return "on" if pdf.allow.print_highres else "restricted"
+
+
+def _output_condition(pdf, info):
+    """The print condition the designer prepared for ("FOGRA39", "PDF/X-4"), or None."""
+    try:
+        intents = pdf.Root.get("/OutputIntents")
+        identifier = _text(intents[0].get("/OutputConditionIdentifier")) if intents else ""
+        pdfx = _text(info.get("/GTS_PDFXVersion"))
+    except Exception:                               # noqa: BLE001
+        return None
+    return ", ".join(part for part in (identifier, pdfx) if part) or None
 
 
 def _shows_text(container, resources, depth, walking):
@@ -236,7 +382,10 @@ def _classify_colour_space(space, found):
             return
         family = str(space[0]).lstrip("/")
         if family == "Separation":
-            found["spot_names"].add(_decode_pdf_name(str(space[1]).lstrip("/")))
+            colorant = _decode_pdf_name(str(space[1]).lstrip("/"))
+            found["spot_names"].add(colorant)
+            # `All` is dropped from the spot names below; "Registration" paints every ink at once.
+            found["registration"] = found["registration"] or colorant == "All"
         elif family == "DeviceN":
             for colorant in space[1]:
                 found["spot_names"].add(_decode_pdf_name(str(colorant).lstrip("/")))
@@ -467,9 +616,18 @@ def process_spots(spot_names):
     return [name for name in spot_names if name.strip().lower() in PROCESS_COLORANTS]
 
 
+def special_spots(spot_names):
+    """White and varnish colorants: inks that stay as they are. A technical name wins ("Cut White")."""
+    technical = set(technical_spots(spot_names))
+    return [name for name in spot_names
+            if name not in technical
+            and any(marker in name.lower() for marker in SPECIAL_SPOT_MARKERS)]
+
+
 def ink_spots(spot_names):
     """The colorants that really are EXTRA inks — the ones worth converting to CMYK."""
-    ignored = set(technical_spots(spot_names)) | set(process_spots(spot_names))
+    ignored = (set(technical_spots(spot_names)) | set(process_spots(spot_names))
+               | set(special_spots(spot_names)))
     return [name for name in spot_names if name not in ignored]
 
 
@@ -477,6 +635,17 @@ def cut_spots(spot_names):
     """The colorants that mark the cutting path. Crease and Drill are technical but are not cuts."""
     return [name for name in spot_names
             if any(marker in name.lower() for marker in CUT_SPOT_MARKERS)]
+
+
+def extensions_for(content_format):
+    """The file extensions an honest file of this content may carry (lower case, no dot)."""
+    if content_format == "PDF":
+        return PDF_EXTENSIONS
+    from PIL import Image
+
+    wanted = SAME_EXTENSIONS_AS.get(content_format, content_format)
+    return tuple(extension.lstrip(".") for extension, name in Image.registered_extensions().items()
+                 if name == wanted)
 
 
 def office_producer(producer, creator):

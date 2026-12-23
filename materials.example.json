@@ -27,7 +27,10 @@
       "panel_max_long_mm": 25000.0,
       "panel_max_short_mm": 15000.0,
       "spec_position": "panel",
-      "cut_path": false
+      "cut_path": false,
+      "rule_levels": {
+        "text_height": "red"
+      }
     },
     {
       "id": "vinyl-solvent",
@@ -55,7 +58,13 @@
       "panel_max_long_mm": 25000.0,
       "panel_max_short_mm": 15000.0,
       "spec_position": "margin",
-      "cut_path": false
+      "cut_path": false,
+      "finishing": {
+        "tunnel": {
+          "widths_mm": [50.0, 90.0],
+          "sides": ["left", "top"]
+        }
+      }
     },
     {
       "id": "poster-paper-200",

@@ -25,6 +25,7 @@ after someone has designed for a day:
 import math
 
 from . import messages
+from .from_template import SAFE_SIDES, SIDE_NAMES, margins_mm
 
 # PDF's maximum page dimension: 14400 units at 72 per inch = 200 in = 5080 mm.
 PDF_MAX_SIDE_MM = 5080.0
@@ -112,12 +113,63 @@ def panel_count(material, width_mm, height_mm):
     return max(1, math.ceil(brutto_short / float(roll_mm)))
 
 
-def resolve(material, width_mm, height_mm, label="", scale=None):
+TUNNEL_FIELDS = {side: f"tunnel_{side}_mm" for side in SAFE_SIDES}
+
+
+def finishing_from_request(payload):
+    """The customer's tunnel choice from the four flat request fields, or None when there is none.
+
+    An empty or zero field is "bez tunelu". Empties are skipped BEFORE `parse_dimension`, which
+    refuses an empty value — every request without the fields would otherwise be refused."""
+    tunnel = {}
+    for side, field in TUNNEL_FIELDS.items():
+        value = (payload or {}).get(field)
+        if value is None or str(value).strip() == "" or _is_zero(value):
+            continue
+        tunnel[side] = parse_dimension(value)
+    return {"tunnel": tunnel} if tunnel else None
+
+
+def _is_zero(value):
+    """0, "0", "0.0", "0,0": no tunnel. A non-number is left for parse_dimension to refuse."""
+    try:
+        return float(str(value).strip().replace(",", ".")) == 0
+    except ValueError:
+        return False
+
+
+def _finishing_sewn(material, finishing):
+    """What the chosen finishing adds outside the typed size, per side, in mm.
+
+    The trust boundary: a side or width the material does not offer is refused, so a hand-built
+    request cannot order a tunnel the shop does not make."""
+    sewn = {side: 0.0 for side in SAFE_SIDES}
+    chosen = (finishing or {}).get("tunnel") or {}
+    offered = ((material or {}).get("finishing") or {}).get("tunnel") or {}
+    widths = offered.get("widths_mm") or []
+    sides = offered.get("sides") or []
+    for side, width in chosen.items():
+        if not width:
+            continue
+        if side not in sides or not any(math.isclose(width, w) for w in widths):
+            raise ItemError(messages.notice(
+                "tunnel_not_offered", side=SIDE_NAMES.get(side, side), width=_mm(width),
+                widths=", ".join(_mm(w) for w in widths) or "—",
+                sides=", ".join(SIDE_NAMES[s] for s in sides) or "—"))
+        sewn[side] = float(width)
+    return sewn
+
+
+def resolve(material, width_mm, height_mm, label="", scale=None, finishing=None):
     """Material + size → the geometry a template page and a check both read.
 
     Returns a dict with the three boxes in millimetres AT FULL SIZE, the scale the page will be drawn
     at, how many panels it needs, and NOTICES — codes plus numbers, never sentences. The wording lives
     in messages.py so the shop owns it.
+
+    A tunnel (`finishing`, from `finishing_from_request`) is ADDED outside the typed size (owner,
+    2026-11-19): the typed size stays the visible flag, the cut and the page grow on the tunnel
+    sides, and the safe margin is measured from the flag's edge.
     """
     if not material:
         raise ItemError(messages.notice("unknown_material"))
@@ -130,6 +182,9 @@ def resolve(material, width_mm, height_mm, label="", scale=None):
     if safe * 2 >= min(width_mm, height_mm):
         raise ItemError(messages.notice("safe_area_eats_job", safe=_mm(safe),
                                         netto_w=_mm(width_mm), netto_h=_mm(height_mm)))
+    sewn = _finishing_sewn(material, finishing)
+    if any(sewn.values()):
+        return _resolve_with_tunnel(material, width_mm, height_mm, label, scale, sewn)
 
     notices = []
     # Fitting the roll in EITHER direction is a non-event. Whether we turn the job on the roll is
@@ -191,6 +246,23 @@ def resolve(material, width_mm, height_mm, label="", scale=None):
     }
 
 
+def _resolve_with_tunnel(material, width_mm, height_mm, label, scale, sewn):
+    """The cut is the typed size plus the tunnel, so panels, scale, netto and brutto all follow the
+    cut; only the safe area is per side, inset by tunnel plus margin (`from_template.margins_mm`,
+    the stored templates' own sum) and so still the typed size minus twice the margin."""
+    cut_w = width_mm + sewn["left"] + sewn["right"]
+    cut_h = height_mm + sewn["top"] + sewn["bottom"]
+    entry = resolve(material, cut_w, cut_h, label=label, scale=scale)
+    margins = margins_mm({"safe_mm": entry["safe_mm"], "sewn_sides_mm": sewn})
+    entry.update(
+        safe_mm_box=(cut_w - margins["left"] - margins["right"],
+                     cut_h - margins["top"] - margins["bottom"]),
+        sewn_sides_mm=sewn,
+        safe_total_sides_mm=margins,
+        finishing={"tunnel": {side: width for side, width in sewn.items() if width}})
+    return entry
+
+
 def page_size_mm(item):
     """The PDF page for this item: the scaled brutto box, plus the spec strip when there is one.
 
@@ -212,6 +284,16 @@ def describe(item):
     width, height = item["netto_mm"]
     scale = "" if item["scale"] == 1 else f"  ·  1:{item['scale']}"
     label = f"{item['label']}  ·  " if item["label"] else ""
+    sewn = item.get("sewn_sides_mm")
+    if sewn and any(sewn.values()):
+        tunnel = ", ".join(f"{SIDE_NAMES[side]} {_mm(sewn[side])}" for side in SAFE_SIDES
+                           if sewn[side])
+        visible_w = width - sewn["left"] - sewn["right"]
+        visible_h = height - sewn["top"] - sewn["bottom"]
+        return (f"{label}{item['material_name']}  ·  flaga {_mm(visible_w)}×{_mm(visible_h)} mm "
+                f"+ tunel: {tunnel} mm  ·  cięcie {_mm(width)}×{_mm(height)} mm  ·  "
+                f"spad {_mm(item['bleed_mm'])} mm  ·  bezpieczny margines "
+                f"{_mm(item['safe_mm'])} mm od krawędzi flagi{scale}")
     return (f"{label}{item['material_name']}  ·  netto {_mm(width)}×{_mm(height)} mm  ·  "
             f"spad {_mm(item['bleed_mm'])} mm  ·  bezpieczny margines {_mm(item['safe_mm'])} mm"
             f"{scale}")

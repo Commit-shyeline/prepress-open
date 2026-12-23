@@ -123,6 +123,12 @@ def test_the_map_from_the_pairing_view_is_stored_and_served(client):
     again = client.get(f"/api/templates/{token}/model").get_json()
     assert again["name"] == "Ścianka 3 m" and again["map"]["faces"][0]["mesh"] == 0
 
+    # a two-sided wall's back face keeps its side; anything else reads as the front
+    sided = {"faces": [dict(MAP["faces"][0], side="back"), dict(MAP["faces"][0], island=1, side="bok")]}
+    assert client.put(f"/api/admin/templates/{token}/model-map", headers={"X-Admin-Token": TOKEN}, json=sided).status_code == 200
+    faces = client.get(f"/api/templates/{token}/model").get_json()["map"]["faces"]
+    assert faces[0]["side"] == "back" and "side" not in faces[1]
+
     # a corrected .glb for the same template: the map named the OLD file's meshes, so it goes
     assert _import(client, token=token).status_code == 200
     assert client.get(f"/api/templates/{token}/model").get_json()["map"] == {"faces": []}

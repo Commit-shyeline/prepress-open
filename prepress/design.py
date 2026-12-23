@@ -24,11 +24,11 @@ class DesignError(ValueError):
     """The design cannot be made into a page: the reason is for the customer."""
 
 
-def sheet_png(template, long_edge_px):
+def sheet_png(template, long_edge_px, page_index=0):
     """The customer sheet of `template` as a PNG, its longer side `long_edge_px`: the editor's background
     and the pixel grid every design on it is drawn in. Rendered as the demo artwork is (shape.render_preview,
-    pypdfium2); raster.py is for raster uploads, not PDFs."""
-    return shape.render_preview(from_template.build_pdf(template), 0, max_pixels=long_edge_px)
+    pypdfium2); raster.py is for raster uploads, not PDFs. `page_index` 1 is a two-sided sheet's TYŁ."""
+    return shape.render_preview(from_template.build_pdf(template), page_index, max_pixels=long_edge_px)
 
 
 def compose_pdf(template, artwork_png, note=DEFAULT_NOTE, elements=None, rasters=None):

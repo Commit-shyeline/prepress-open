@@ -88,6 +88,17 @@ def test_the_sheet_comes_back_as_a_png_of_the_asked_size(client, template_token)
     assert abs(picture.size[0] / picture.size[1] - 500 / 800) < 0.01
 
 
+def test_side_2_is_the_tys_page_of_a_two_sided_sheet_and_the_front_of_a_one_sided_one(client, template_token):
+    """A two-sided wall's 3D back wears `?side=2`; a one-sided sheet has no second page to show."""
+    sheet = lambda: client.get(f"/api/templates/{template_token}/sheet.png").data
+    back = lambda: client.get(f"/api/templates/{template_token}/sheet.png?side=2").data
+    assert back() == sheet()
+    patched = client.patch(f"/api/admin/templates/{template_token}", headers={"X-Admin-Token": TOKEN}, json={"sides": 2})
+    assert patched.status_code == 200, patched.get_json()
+    assert back() != sheet()
+    assert Image.open(io.BytesIO(back())).size == Image.open(io.BytesIO(sheet())).size
+
+
 def test_an_unknown_template_has_no_sheet_and_no_editor(client):
     assert client.get("/api/templates/nie-ma/sheet.png").status_code == 404
     assert client.get("/projekt/nie-ma").status_code == 404

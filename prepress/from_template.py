@@ -16,7 +16,7 @@ information. A customer who cannot see where the flag folds cannot keep their lo
 """
 import math
 
-from . import lines, offset, shape
+from . import PDFIUM_LOCK, lines, offset, shape
 
 PT_PER_MM = 72.0 / 25.4
 GUIDE_WIDTH_PT = 0.75
@@ -99,7 +99,7 @@ def derive(template):
             notes.append(f"obszar bezpieczny: dorobiony — od {origin} minus {smallest:g} mm")
         else:
             sewn = sewn_mm(template)
-            eaten = ", ".join(f"{_SIDE_NAMES[side]} {sewn[side]:g}"
+            eaten = ", ".join(f"{SIDE_NAMES[side]} {sewn[side]:g}"
                               for side in SAFE_SIDES if sewn[side])
             notes.append(f"obszar bezpieczny: dorobiony — od {origin} minus "
                          f"{float(template.get('safe_mm') or 0.0):g} mm, "
@@ -811,11 +811,15 @@ def _text_boxes_mm(pdf_bytes, page_index=0):
     try:
         import pypdfium2
 
-        document = pypdfium2.PdfDocument(io.BytesIO(pdf_bytes))
-        page = document[page_index]
-        textpage = page.get_textpage()
-        count = textpage.count_rects()
-        return [tuple(float(v) / PT_PER_MM for v in textpage.get_rect(index)) for index in range(count)]
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(io.BytesIO(pdf_bytes))
+            try:
+                textpage = document[page_index].get_textpage()
+                count = textpage.count_rects()
+                return [tuple(float(v) / PT_PER_MM for v in textpage.get_rect(index))
+                        for index in range(count)]
+            finally:
+                document.close()
     except Exception:                               # noqa: BLE001 — a page without readable text has no text boxes
         return []
 
@@ -1003,9 +1007,9 @@ def stamp_payload(template, notes=(), sides=1):
         "netto_mm": [round(float(v) * scale, 2) for v in (boxes["netto_mm"] or template["page_mm"])],
         "bleed_mm": round(float(template.get("bleed_mm") or 0.0) * scale, 2),
         "safe_mm": round(float(template.get("safe_mm") or 0.0) * scale, 2),
-        # Carried even though the checker still reads only `safe_mm`: the sides are what the shop
-        # actually set, and a returning file that lost them cannot be judged against the template it
-        # was issued from.
+        # The sides are what the shop actually set; the checker measures each side's safe ring
+        # against its own total (measure._ring_depths_mm), so a returning file is judged against
+        # the template it was issued from, not against the smallest margin.
         "sewn_sides_mm": {side: round(value * scale, 2)
                           for side, value in sewn_mm(template).items()},
         "safe_total_sides_mm": {side: round(value * scale, 2)
@@ -1062,7 +1066,7 @@ def _by_type(outlines):
 
 # Order matters nowhere except in the notes, where it reads as the shop says it: lewa, góra, prawa, dół.
 SAFE_SIDES = ("left", "top", "right", "bottom")
-_SIDE_NAMES = {"left": "lewa", "top": "góra", "right": "prawa", "bottom": "dół"}
+SIDE_NAMES = {"left": "lewa", "top": "góra", "right": "prawa", "bottom": "dół"}
 
 
 def margins_mm(template):

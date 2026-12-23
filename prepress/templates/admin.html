@@ -152,17 +152,33 @@ code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; 
                    font-weight: 500; cursor: pointer; }
 .pair-tools .opt input { width: auto; margin: 0; }
 #mdlStatus { font-size: 13px; font-weight: 600; min-height: 1.4em; }
+/* Severity rows, shop-wide and per material. The sentence and its select sit side by side only when
+   both fit (min() keeps the track from outgrowing a narrow box); below that the select drops under. */
+fieldset.rulegroup { min-width: 0; margin: 0 0 12px; padding: 4px 12px 10px;
+                     border: 1px solid var(--line); border-radius: 8px; }
+fieldset.rulegroup legend { padding: 0 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.rule-row { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); align-items: start;
+            margin-bottom: 8px; padding-left: 8px; border-left: 3px solid transparent; }
+.rule-row.own { border-left-color: var(--accent-mid); }
+.rule-row label { margin-top: 0; }
+.rule-row button { padding: 4px 10px; font-size: 12.5px; margin: 4px 6px 0 0; }
+.rule-row .tag { font-size: 12.5px; font-weight: 700; margin-right: 8px; }
+.rule-row .tag.own-tag { color: var(--accent-text); }
+.rule-row .tag.dirty-tag { color: var(--alert); }
+.rule-row p { margin: 4px 0 0; }
 </style>
 <script type="importmap">
 { "imports": { "three": "{{ asset('three.module.min.js') }}" } }
 </script>
 <script src="{{ asset('model-map.js') }}"></script>
+<script src="{{ asset('rule-levels.js') }}"></script>
+<script src="{{ asset('finishing-fields.js') }}"></script>
 </head>
 <body>
 <header>
     <b>Panel</b>
     <span class="note" style="color:rgba(255,255,255,.65)">Reguły, które stosuje generator i kontrola plików</span>
-    <a href="./">← generator</a>
+    <a href="szablony">← generator</a>
     <button type="button" id="themeToggle" class="theme-toggle">Motyw: auto</button>
 </header>
 
@@ -394,10 +410,44 @@ code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; 
             <div style="grid-column:1/-1"><label for="notes">Uwagi</label>
                  <input id="notes" placeholder="np. zgrzew i oczka co 50 cm"></div>
         </div>
+        <fieldset class="rulegroup" id="matTunnel" style="margin-top:14px">
+            <legend>Wykończenie: tunel</legend>
+            <label class="check" for="tunnelOffer">
+                <input id="tunnelOffer" type="checkbox">
+                <span>Oferuj tunel — klient wybiera szerokość osobno dla każdej strony albo „bez tunelu”</span>
+            </label>
+            <div id="tunnelOptions" hidden style="margin-top:8px">
+                <label for="tunnelWidths">Dostępne szerokości (mm)
+                    <span class="note">(oddziel przecinkiem, np. 50, 90)</span></label>
+                <input id="tunnelWidths" inputmode="decimal" placeholder="50, 90">
+                <div role="group" aria-labelledby="tunnelSidesLabel" style="margin-top:10px">
+                    <span id="tunnelSidesLabel" style="font-size:13px;font-weight:600">Strony, na których może być tunel</span>
+                    <div style="display:flex;flex-wrap:wrap;gap:0 16px">
+                        <label class="check"><input type="checkbox" data-tunnel-side="left"> Lewa</label>
+                        <label class="check"><input type="checkbox" data-tunnel-side="top"> Góra</label>
+                        <label class="check"><input type="checkbox" data-tunnel-side="right"> Prawa</label>
+                        <label class="check"><input type="checkbox" data-tunnel-side="bottom"> Dół</label>
+                    </div>
+                </div>
+            </div>
+            <p class="note" style="margin:8px 0 0">
+                Tunel jest dodawany POZA rozmiar flagi, a margines bezpieczny liczony od krawędzi flagi.
+                To co innego niż „Zapas na wykończenie”, który mówi tylko, o ile plik może być większy od zamówienia.
+            </p>
+        </fieldset>
+        <details id="matLevels" style="margin-top:14px">
+            <summary id="matLevelsSummary" style="cursor:pointer;font-weight:600">Ostrość dla tego materiału (brak własnych)</summary>
+            <p class="note" style="margin:8px 0 12px">
+                Co innego niż w sklepie dla plików sprawdzanych na tym materiale. Zostaw
+                „jak w sklepie”, żeby reguła działała tak jak w sekcji „Ostrość reguł”.
+            </p>
+            <div id="matLevelRows"><p class="note">Podaj token, żeby wczytać reguły.</p></div>
+        </details>
         <div class="acts">
             <button id="save">Zapisz materiał</button>
             <button id="reset" class="ghost">Wyczyść formularz</button>
         </div>
+        <p id="msg" class="msg" role="status" hidden></p>
         <h2 style="margin-top:26px">Zdefiniowane materiały (<span id="count">0</span>)</h2>
         <!-- Nine columns cannot fit a phone. The table scrolls inside its own box rather than
              dragging the page sideways, and no column is dropped — a hidden column is a lost rule. -->
@@ -427,7 +477,7 @@ code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; 
                 <button id="saveRules">Zapisz ostrość</button>
                 <button id="resetRules" class="ghost">Wszystkie domyślne</button>
             </div>
-            <p id="msgRules" class="msg" hidden></p>
+            <p id="msgRules" class="msg" role="status" hidden></p>
         </div>
     </details>
 
@@ -467,9 +517,20 @@ const FIELDS = ['id', 'name', 'bleed_mm', 'safe_mm', 'min_dpi', 'max_width_mm',
 // A select needs a real default — an empty value shows a blank option instead of the shipped choice.
 const FIELD_DEFAULTS = { colour: 'cmyk', spec_position: 'panel', cut_path: '' };
 let DEFAULT_MESSAGES = {}, INFO_CODES = [];
-// What each severity means, in the words an admin thinks in. '' is "leave the rule's own judgement".
-const LEVEL_LABELS = { '': 'domyślnie — jak ocenia reguła', off: 'wyłączona',
-                       info: 'informacja', amber: 'uwaga', red: 'błąd' };
+// The words for each severity live in rule-levels.js (PrepressRuleLevels), shared with its Node test.
+// At shop scope '' is "leave the rule's own judgement".
+const SHOP_DEFAULT_LABEL = 'domyślnie — jak ocenia reguła';
+const RULE_GROUP_HEADINGS = [
+    { key: 'size', title: 'Rozmiar i spad' },
+    { key: 'colour', title: 'Kolor' },
+    { key: 'file', title: 'Plik PDF', help: 'dotyczy też plików TIFF, JPG i PNG' },
+    { key: 'name', title: 'Nazwa i format' },
+];
+// What GET api/admin/rules last said, and the material form's levels: what its selects hold
+// (MATERIAL_WORKING) against what is stored (MATERIAL_SAVED). Kept as maps, not read from the DOM, so a
+// save made before the rules have loaded still carries the stored levels, unknown rule ids included.
+let RULES = { ids: [], labels: {}, groups: {}, levels: [], overrides: {} };
+let MATERIAL_WORKING = {}, MATERIAL_SAVED = {}, MATERIALS = [];
 
 // An admin token should not outlive the browser session, so sessionStorage stays the default and a
 // shop that never ticks the box keeps exactly the old behaviour. Persisting it is offered as an
@@ -520,7 +581,7 @@ if (el('token')) {
     });
     el('saveRules').addEventListener('click', saveRules);
     el('resetRules').addEventListener('click', () => {
-        if (!confirm('Ustawić wszystkie reguły na domyślne?')) return;
+        if (!confirm('Ustawić wszystkie reguły na domyślne? Własne ustawienia materiałów zostają.')) return;
         document.querySelectorAll('[data-rule]').forEach((s) => { s.value = ''; });
         saveRules();
     });
@@ -540,6 +601,9 @@ if (el('token')) {
     loadRules();
     loadTemplates();
     el('reset').addEventListener('click', () => { fill({}); el('formTitle').textContent = 'Nowy materiał'; });
+    el('tunnelOffer').addEventListener('change', toggleTunnelOptions);
+    el('matLevelRows').addEventListener('change', changeMaterialLevel);
+    el('matLevelRows').addEventListener('click', restoreMaterialLevel);
     load();
 }
 
@@ -1245,18 +1309,125 @@ async function loadRules() {
     if (!response.ok) { el('ruleRows').innerHTML =
         '<p class="note">Nie udało się wczytać reguł (token?).</p>'; return; }
     const data = await response.json();
-    const levels = ['', ...(data.levels || [])];
-    el('ruleRows').innerHTML = (data.rule_ids || []).map((id) => {
-        const current = data.overrides[id] || '';
-        const options = levels.map((level) =>
-            `<option value="${esc(level)}"${level === current ? ' selected' : ''}>` +
-            `${esc(LEVEL_LABELS[level] || level)}</option>`).join('');
-        return `<div class="grid" style="margin-bottom:8px;align-items:center">
-            <div><code>${esc(id)}</code><br>
-                 <span class="note">${esc(data.labels[id] || '')}</span></div>
-            <select data-rule="${esc(id)}">${options}</select>
+    RULES = { ids: data.rule_ids || [], labels: data.labels || {}, groups: data.groups || {},
+              levels: data.levels || [], overrides: data.overrides || {} };
+    el('ruleRows').innerHTML = renderRuleGroups({
+        idPrefix: 'rule', selectAttr: 'data-rule', values: RULES.overrides,
+        firstLabel: () => SHOP_DEFAULT_LABEL,
+        extras: (id) => `<p class="note" data-otherwise="${esc(id)}" hidden></p>`,
+    });
+    showOtherwiseLines();
+    renderMaterialLevels();
+}
+
+// THE row renderer, for both scopes: the shop-wide list and the block inside the material form. What
+// differs between them comes in as `firstLabel` (the select's first option) and `extras` (what sits
+// under the sentence); the headings, the <fieldset>s and the <label for> are the same code.
+function renderRuleGroups({ idPrefix, selectAttr, values, firstLabel, extras }) {
+    const levelWords = PrepressRuleLevels.LEVEL_WORDS;
+    const row = (id) => {
+        const selectId = `${idPrefix}-${id}`;
+        const sentence = RULES.labels[id] || '';
+        const options = ['', ...RULES.levels].map((level) =>
+            `<option value="${esc(level)}"${level === (values[id] || '') ? ' selected' : ''}>` +
+            `${esc(level === '' ? firstLabel(id) : levelWords[level] || level)}</option>`).join('');
+        return `<div class="grid rule-row" data-rule-row="${esc(id)}">
+            <div><label for="${esc(selectId)}">${esc(sentence)}</label>
+                 <span class="note"><code>${esc(id)}</code></span>${extras(id, sentence)}</div>
+            <select id="${esc(selectId)}" ${selectAttr}="${esc(id)}">${options}</select>
         </div>`;
+    };
+    const grouped = PrepressRuleLevels.groupRuleIds(RULES.ids, RULES.groups,
+        RULE_GROUP_HEADINGS.map((heading) => heading.key));
+    return grouped.filter((group) => group.ids.length).map((group) => {
+        const heading = RULE_GROUP_HEADINGS.find((one) => one.key === group.key);
+        const help = heading.help
+            ? `<p class="note" style="margin:0 0 8px">${esc(heading.help)}</p>` : '';
+        return `<fieldset class="rulegroup"><legend>${esc(heading.title)}</legend>${help}` +
+            `${group.ids.map(row).join('')}</fieldset>`;
     }).join('');
+}
+
+// "Inaczej w: Folia (błąd)" under each shop row some material overrides. Needs both the rules and the
+// materials, which load separately, so each of them calls this when it arrives.
+function showOtherwiseLines() {
+    document.querySelectorAll('[data-otherwise]').forEach((line) => {
+        const text = PrepressRuleLevels.otherwiseText(line.dataset.otherwise, MATERIALS);
+        line.textContent = text;
+        line.hidden = !text;
+    });
+}
+
+function materialRowExtras(id, sentence) {
+    return `<div>
+    <span class="tag own-tag" data-own-tag hidden>własne</span>
+    <span class="tag dirty-tag" data-dirty-tag hidden>niezapisane</span>
+    <button type="button" class="ghost" data-restore="${esc(id)}" hidden
+            aria-label="${esc('Przywróć sklepowe: ' + sentence)}">Przywróć sklepowe</button></div>`;
+}
+
+function renderMaterialLevels() {
+    if (RULES.ids.length) {
+        el('matLevelRows').innerHTML = renderRuleGroups({
+            idPrefix: 'matrule', selectAttr: 'data-matrule', values: MATERIAL_WORKING,
+            firstLabel: (id) => PrepressRuleLevels.inheritLabel(RULES.overrides[id]),
+            extras: materialRowExtras,
+        });
+        el('matLevelRows').querySelectorAll('[data-rule-row]').forEach(syncMaterialRow);
+    }
+    updateMaterialSummary();
+}
+
+function updateMaterialSummary() {
+    el('matLevelsSummary').textContent = 'Ostrość dla tego materiału ' +
+        PrepressRuleLevels.ownCountLabel(PrepressRuleLevels.ownRuleIds(MATERIAL_WORKING).length);
+}
+
+function syncMaterialRow(row) {
+    const own = row.querySelector('select').value !== '';
+    row.classList.toggle('own', own);
+    row.querySelector('[data-own-tag]').hidden = !own;
+    row.querySelector('[data-restore]').hidden = !own;
+    row.querySelector('[data-dirty-tag]').hidden =
+        !PrepressRuleLevels.isUnsaved(MATERIAL_WORKING, MATERIAL_SAVED, row.dataset.ruleRow);
+}
+
+function setMaterialLevel(select) {
+    const id = select.dataset.matrule;
+    if (select.value) MATERIAL_WORKING[id] = select.value; else delete MATERIAL_WORKING[id];
+    syncMaterialRow(select.closest('[data-rule-row]'));
+    updateMaterialSummary();
+}
+
+function changeMaterialLevel(event) {
+    const select = event.target.closest('[data-matrule]');
+    if (select) setMaterialLevel(select);
+}
+
+function restoreMaterialLevel(event) {
+    const button = event.target.closest('[data-restore]');
+    if (!button) return;
+    const select = button.closest('[data-rule-row]').querySelector('select');
+    select.value = '';
+    setMaterialLevel(select);
+    // The button just hid itself, so focus would fall to the page: hand it to the select it undid.
+    select.focus();
+}
+
+// Disabled and "Zapisuję…" while a save runs, put back in a finally so a failed request cannot leave
+// the button dead. The panel had no shared helper for this.
+async function withBusyButton(button, task) {
+    const idleText = button.textContent;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Zapisuję…';
+    try {
+        return await task();
+    } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = idleText;
+    }
 }
 
 async function saveRules() {
@@ -1266,15 +1437,19 @@ async function saveRules() {
     document.querySelectorAll('[data-rule]').forEach((select) => {
         if (select.value) overrides[select.dataset.rule] = select.value;
     });
-    const response = await fetch('api/admin/rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
-        body: JSON.stringify({ rules: overrides }),
+    await withBusyButton(el('saveRules'), async () => {
+        const response = await fetch('api/admin/rules', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+            body: JSON.stringify({ rules: overrides }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return messageAt('msgRules', data.error || 'Nie udało się zapisać.', false);
+        RULES.overrides = data.overrides;
+        renderMaterialLevels();    // "jak w sklepie: …" now names the new shop level
+        messageAt('msgRules',
+            `Zapisano. Reguł ustawionych ręcznie: ${Object.keys(data.overrides).length}.`, true);
     });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) return messageAt('msgRules', data.error || 'Nie udało się zapisać.', false);
-    messageAt('msgRules',
-        `Zapisano. Reguł ustawionych ręcznie: ${Object.keys(data.overrides).length}.`, true);
 }
 
 async function loadMessages() {
@@ -1335,6 +1510,8 @@ function render(list) {
         picker.innerHTML = '<option value="">— bez materiału —</option>' + list.map((m) =>
             `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
     }
+    MATERIALS = list;
+    showOtherwiseLines();
     el('count').textContent = list.length;
     el('none').hidden = list.length > 0;
     el('rows').innerHTML = list.map((m) => `<tr data-mat="${esc(m.id)}">
@@ -1346,7 +1523,7 @@ function render(list) {
         <td class="num">${m.min_dpi ?? '—'}</td>
         <td class="num">${m.max_width_mm ?? '—'}</td>
         <td>${m.colour}</td>
-        <td>${esc(m.spec_position || 'panel')}${m.cut_path ? ' · cięty' : ''}</td>
+        <td>${esc(m.spec_position || 'panel')}${m.cut_path ? ' · cięty' : ''}${PrepressFinishingFields.tableNote(m)}${PrepressRuleLevels.tableNote(PrepressRuleLevels.ownRuleIds(m.rule_levels).length)}</td>
         <td style="white-space:nowrap">
             <button class="ghost" data-edit='${esc(JSON.stringify(m))}'>Edytuj</button>
             <button class="danger" data-del="${esc(m.id)}">Usuń</button>
@@ -1364,6 +1541,10 @@ function fill(material) {
         const stored = f === 'cut_path' ? (material[f] ? '1' : '') : material[f];
         el(f).value = stored ?? FIELD_DEFAULTS[f] ?? '';
     }
+    MATERIAL_SAVED = { ...(material.rule_levels || {}) };
+    MATERIAL_WORKING = { ...MATERIAL_SAVED };
+    renderMaterialLevels();
+    fillTunnel(PrepressFinishingFields.offeredTunnel(material));
 }
 
 function collect() {
@@ -1372,21 +1553,62 @@ function collect() {
         const value = el(f).value.trim();
         material[f] = value === '' ? null : value;
     }
+    material.rule_levels = { ...MATERIAL_WORKING };    // always sent: {} clears, absent would keep
+    material.finishing = collectTunnel();              // the same: {} clears
     return material;
+}
+
+// The tunnel the material offers, `offered` as PrepressFinishingFields.offeredTunnel gives it, or null.
+function fillTunnel(offered) {
+    el('tunnelOffer').checked = !!offered;
+    el('tunnelWidths').value = offered ? offered.widths.join(', ') : '';
+    document.querySelectorAll('[data-tunnel-side]').forEach((box) => {
+        box.checked = !!offered && offered.sides.includes(box.dataset.tunnelSide);
+    });
+    toggleTunnelOptions();
+}
+
+function toggleTunnelOptions() {
+    el('tunnelOptions').hidden = !el('tunnelOffer').checked;
+}
+
+function collectTunnel() {
+    if (!el('tunnelOffer').checked) return {};
+    const sides = [...document.querySelectorAll('[data-tunnel-side]:checked')].map((box) => box.dataset.tunnelSide);
+    return { tunnel: { widths_mm: PrepressFinishingFields.parseWidthList(el('tunnelWidths').value), sides } };
+}
+
+// The server stores a tunnel without widths or sides as no tunnel at all, so say it before that happens.
+function tunnelProblem(finishing) {
+    const tunnel = finishing.tunnel;
+    if (tunnel && (!tunnel.widths_mm.length || !tunnel.sides.length)) {
+        return 'Podaj co najmniej jedną szerokość i jedną stronę tunelu albo odznacz „Oferuj tunel”.';
+    }
+    return '';
 }
 
 async function save() {
     const token = el('token').value.trim();
     if (!token) return message('Podaj token.', false);
-    const response = await fetch('api/admin/materials', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
-        body: JSON.stringify({ material: collect() }),
+    const problem = tunnelProblem(collectTunnel());
+    if (problem) return message(problem, false);
+    await withBusyButton(el('save'), async () => {
+        const response = await fetch('api/admin/materials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+            body: JSON.stringify({ material: collect() }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return message(data.error || 'Nie udało się zapisać.', false);
+        render(data.materials);
+        // The server's copy is the stored one (it drops an unknown level), so the markers compare to it.
+        MATERIAL_SAVED = { ...(data.material.rule_levels || {}) };
+        MATERIAL_WORKING = { ...MATERIAL_SAVED };
+        renderMaterialLevels();
+        fillTunnel(PrepressFinishingFields.offeredTunnel(data.material));   // sorted and deduplicated
+        message(PrepressRuleLevels.savedText(data.material.name,
+            PrepressRuleLevels.ownRuleIds(MATERIAL_SAVED).length), true);
     });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) return message(data.error || 'Nie udało się zapisać.', false);
-    render(data.materials);
-    message(`Zapisano ${data.material.name}.`, true);
 }
 
 async function remove(id) {

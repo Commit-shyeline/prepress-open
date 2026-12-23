@@ -1,165 +1,137 @@
-{# The bar every page wears — the SAME bar the shop's status page wears, so a customer moving
-   between the two never feels handed off: logo tab left, title + who-is-logged-in, controls right,
-   a coloured rule under it all. Controls, in the status page's order: guide (?), theme, then either
-   „Zaloguj się" (gated, no session) or „Wyloguj" (a session), and a burger that takes the folded
-   ones on a narrow phone. A standalone install (no session gate) shows neither login nor logout.
+{# The bar every page wears: logo left, the site's own navigation in one row, then theme, login or
+   logout, the page's own links and the one call to action. The row never wraps: fitBar() below
+   measures it and, when it does not fit (a phone, browser zoom, a longer menu), hands everything
+   to the menu dot as a real list.
 
    The logo is configuration, never content: PREPRESS_BRAND_LOGO is a URL the deployment supplies
    (a shop's mark belongs to the shop); with none set the bar shows the brand name as a wordmark.
+   The file is expected to be light, made for a dark ground: the light theme darkens it.
 
-   `hero` (body.hero-page) floats the bar over the page's first section instead of above it, so a
-   full-bleed hero starts at the very top of the screen. #}
+   A page that passes `page_title` gets it in a slim strip under the bar. A standalone install (no
+   session gate) shows neither login nor logout. #}
 {% if brand_icon %}<link rel="icon" href="{{ brand_icon }}">{% endif %}
 <style>
-header.brand {
-    position: relative; z-index: 30;
-    background: var(--bar-bg); color: var(--bar-ink);
-    background-image: radial-gradient(120% 180% at -8% 140%,
-                      color-mix(in srgb, var(--accent-mid) 22%, transparent), transparent 62%);
-    border-bottom: 3px solid var(--accent-mid);
+/* Every rule is scoped to .bar and sets its own font: pages carry their own `button`, `header span`
+   and `a` rules, and the bar has to look the same on all of them. */
+header.bar { display: block; padding: 0; position: relative; z-index: 30; background: var(--band);
+             color: var(--band-ink); border-bottom: 1px solid var(--band-edge);
+             font: 400 16px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+.bar *, .bar *::before, .bar *::after { box-sizing: border-box; }
+.bar span { opacity: 1; font-size: inherit; }
+.bar [hidden] { display: none !important; }
+.bar :focus-visible { outline: 2px solid var(--band-focus); outline-offset: 2px; }
+.bar .bar-in { max-width: 1280px; margin: 0 auto; padding: 12px 24px; display: flex;
+               align-items: center; gap: 12px; }
+.bar .logo { display: inline-flex; align-items: center; flex: none; min-height: 44px;
+             border-radius: var(--radius-control); color: var(--band-ink); text-decoration: none;
+             font-weight: 700; font-size: 18px; }
+.bar .logo img { display: block; width: auto; height: 40px; filter: brightness(0); opacity: .88; }
+:root[data-theme="dark"] .bar .logo img { filter: none; opacity: 1; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .bar .logo img { filter: none; opacity: 1; } }
+.bar .bar-panel { display: flex; align-items: center; gap: 12px; flex: 1 0 auto; }
+.bar .nav { flex: 1 0 auto; display: flex; justify-content: center; }
+.bar .pill { list-style: none; margin: 0; padding: 0; display: flex; gap: 0 4px; justify-content: center; }
+.bar .pill a, .bar .pill button {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 8px; margin: 0;
+    color: var(--band-ink); text-decoration: none; font: 400 14px/1.2 var(--font); background: none;
+    border: 0; border-radius: var(--radius-control); cursor: pointer; white-space: nowrap;
+    text-underline-offset: 8px; }
+.bar .pill [aria-current="page"] { font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; }
+@media (hover: hover) { .bar .pill a:hover, .bar .pill button:hover { text-decoration: underline; } }
+.bar .bar-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; flex: none; }
+.bar .tool, .bar .brand-extra a {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px;
+    min-height: 44px; padding: 8px 12px; margin: 0; border-radius: var(--radius-control);
+    border: 1px solid var(--band-line); background: transparent; color: var(--band-ink);
+    font: 600 14px/1.2 var(--font); text-decoration: none; white-space: nowrap; cursor: pointer; }
+.bar .tool.icon { padding: 8px; }
+.bar .cta { padding-inline: 20px; font-size: 16px; }
+@media (hover: hover) { .bar .tool:hover, .bar .brand-extra a:hover { border-color: var(--band-ink); } }
+.bar .brand-extra { display: flex; gap: 12px; }
+.bar .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* The menu dot: a 6 mm black disc, the registration mark a cutter reads, with the word set upright
+   beside it. Black as printed; the ring in the band's ink keeps it seen on a dark band. */
+.bar .dot { display: none; align-items: center; gap: 8px; min-width: 44px; min-height: 44px; margin: 0 0 0 auto;
+            padding: 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--band-ink);
+            font: 600 12px/1 var(--font); letter-spacing: .04em; cursor: pointer; }
+.bar .dot-mark { width: 6mm; height: 6mm; border-radius: 50%; background: #000; flex: none;
+                 box-shadow: 0 0 0 2px var(--band-ink); transition: transform 200ms ease-out; }
+.bar .dot:active .dot-mark { transform: scale(.9); }
+.bar .dot-label { writing-mode: vertical-rl; }
+@media (prefers-reduced-motion: reduce) { .bar .dot-mark { transition: none; } }
+.bar .bar-who { display: none; font-size: 14px; color: var(--band-muted); }
+.bar-strip { background: var(--band); color: var(--band-ink); border-bottom: 1px solid var(--band-edge);
+             font: 400 14px/1.4 var(--font); }
+.bar-strip-in { max-width: 1280px; margin: 0 auto; padding: 8px 24px; display: flex; flex-wrap: wrap; gap: 0 12px; }
+.bar-strip b { font-weight: 700; }
+.bar-strip span { color: var(--band-muted); opacity: 1; font-size: inherit; }
+/* The strip sits outside <header>, so the pages' own `body.bare header` rules miss it. */
+body.bare .bar-strip, body.embed .bar-strip { display: none; }
+@media (max-width: 759px) {
+    .bar .bar-in { padding: 8px 16px; }
+    .bar .logo img { height: 35px; }
+    .bar-strip-in { padding-inline: 16px; }
 }
-header.brand .brand-in {
-    position: relative; max-width: 1180px; margin: 0 auto; padding: 10px 16px;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-}
-/* The green logo tab, as on the status page: a light mark on a dark ground reads smaller, so the
-   tab runs a touch larger than the buttons beside it. */
-header.brand .brand-mark { order: 0; flex: none; display: flex; align-items: center;
-                           background: var(--accent-mid); border-radius: 8px; padding: 3px 8px; }
-header.brand .brand-mark img { height: 34px; width: auto; max-width: none; display: block; }
-header.brand .brand-word { font-weight: 800; font-size: 15px; color: #fff; }
-header.brand .brand-txt { order: 9; flex: 1 1 100%; min-width: 0; display: flex;
-                          flex-direction: column; line-height: 1.25; }
-header.brand .brand-title { display: block; font-weight: 800; font-size: 13px; letter-spacing: .02em;
-                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-header.brand .brand-sub { display: block; font-size: 11px; font-weight: 600; opacity: .72;
-                          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Controls: 44px targets, icon-only under 760px, labelled above. The first control carries
-   margin-left:auto so the whole group hugs the right edge. */
-header.brand .ghost {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0;
-    background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.20); color: #fff;
-    font: inherit; font-size: 11px; font-weight: 700; height: 44px; padding: 0 11px;
-    border-radius: 10px; cursor: pointer; text-decoration: none; }
-header.brand .ghost:hover { background: rgba(255,255,255,.20); }
-/* `hidden` must win over the display rules above — without this both „Zaloguj się" and „Wyloguj"
-   stood in the bar at once (2026-09-03). */
-header.brand [hidden] { display: none !important; }
-header.brand .ghost .lbl { display: none; }
-header.brand .ghost:has(.ico) { width: 44px; padding: 0; }
-header.brand .ghost.square { width: 44px; padding: 0; font-size: 15px; font-weight: 900; }
-@media (min-width: 760px) {
-    header.brand .ghost .lbl { display: inline; }
-    header.brand .ghost .ico { display: none; }
-    header.brand .ghost:has(.ico) { width: auto; padding: 0 9px; }
-}
-header.brand .acts-start { order: 1; margin-left: auto; }
-header.brand .brand-extra { order: 1; display: flex; gap: 6px; }
-header.brand .brand-extra a { display: inline-flex; align-items: center; height: 44px; padding: 0 11px;
-    border-radius: 10px; background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.20);
-    color: #fff; font-size: 11px; font-weight: 700; text-decoration: none; white-space: nowrap; }
-header.brand .brand-extra a:hover { background: rgba(255,255,255,.20); }
-header.brand #tourBtn { order: 2; } header.brand #themeToggle { order: 3; }
-header.brand #loginBtn, header.brand #logoutBtn { order: 4; }
-header.brand .brand-menu { order: 5; position: relative; display: none; }
-@media (min-width: 560px) {
-    header.brand .brand-txt { order: 1; flex: 1 1 0; }
-    header.brand .brand-mark img { height: 40px; }
-    header.brand .brand-title { font-size: 15px; } header.brand .brand-sub { font-size: 12px; }
-}
-/* Progressive collapse, the status page's thresholds: login/logout fold first, then the theme,
-   then the guide. Each header button and its menu twin share a fold class. */
-header.brand .menu-row { display: none; }
-@media (max-width: 429px) {
-    header.brand .fold-1 { display: none !important; }
-    header.brand .brand-menu .fold-1:not([hidden]) { display: flex !important; }
-    header.brand .brand-menu { display: flex; }
-}
-@media (max-width: 363px) {
-    header.brand .fold-2 { display: none !important; }
-    header.brand .brand-menu .fold-2:not([hidden]) { display: flex !important; }
-}
-@media (max-width: 313px) {
-    header.brand .fold-3 { display: none !important; }
-    header.brand .brand-menu .fold-3:not([hidden]) { display: flex !important; }
-}
-header.brand .hmenu {
-    position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; min-width: 210px;
-    max-width: calc(100vw - 24px); background: var(--surface); border: 1px solid var(--line);
-    border-radius: 12px; box-shadow: 0 12px 32px rgba(31,32,39,.28); padding: 6px; }
-header.brand .hmenu button { width: 100%; min-height: 44px; align-items: center; gap: 10px;
-    padding: 0 12px; border: 0; border-radius: 8px; background: none; cursor: pointer;
-    font: inherit; font-size: 13px; font-weight: 700; color: var(--ink); text-align: left; }
-header.brand .hmenu button:hover { background: var(--accent-soft); }
-header.brand .hmenu button svg { flex-shrink: 0; color: var(--muted); }
-/* Over the hero rather than above it: transparent, with a scrim so white text stays readable. */
-body.hero-page header.brand {
-    position: absolute; inset: 0 0 auto 0; background: transparent; border-bottom: 0;
-    background-image: linear-gradient(180deg, rgba(12, 14, 18, .72), rgba(12, 14, 18, 0));
-    color: #fff; }
-@media (max-width: 700px) {
-    header.brand .brand-in { padding: 8px 14px; }
-    header.brand .brand-mark img { height: 26px; }
-    header.brand .brand-sub { display: none; }
-    header.brand .brand-sub.who { display: block; }   /* "Zalogowany: …" is worth its line */
-}
-/* Under 560px the page's own links („← szablony", „Pobierz szablon") leave the bar for the burger
-   menu — with them in the row the bar wrapped onto a second line on every phone (2026-09-03). */
-@media (max-width: 559px) {
-    header.brand .brand-extra { display: none; }
-    header.brand .brand-menu { display: flex; }
-    header.brand .menu-row.extra { display: flex; }
-}
+/* .bar-compact (set by fitBar): the dot shows, the panel becomes a list under the row. */
+/* It also stays at the top while the page scrolls; an open list longer than the screen scrolls in itself. */
+.bar-compact header.bar { position: sticky; top: 0; }
+.bar-compact header.bar.open { max-height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
+:root.bar-compact { scroll-padding-top: 72px; }
+.bar-compact .bar .bar-in { flex-wrap: wrap; }
+.bar-compact .bar .dot { display: inline-flex; }
+.bar-compact .bar .bar-panel { display: none; flex: 1 0 100%; flex-direction: column; align-items: stretch;
+                               gap: 12px; padding: 8px 0 12px; }
+.bar-compact .bar.open .bar-panel { display: flex; }
+.bar-compact .bar .nav { justify-content: stretch; }
+.bar-compact .bar .pill { flex-direction: column; width: 100%; }
+.bar-compact .bar .pill li + li { border-top: 1px solid var(--band-edge); }
+.bar-compact .bar .pill a, .bar-compact .bar .pill button { width: 100%; justify-content: flex-start;
+                                                             min-height: 48px; font-size: 16px; }
+.bar-compact .bar .bar-tools, .bar-compact .bar .brand-extra { flex-direction: column; align-items: stretch; margin-left: 0; }
+.bar-compact .bar .tool, .bar-compact .bar .brand-extra a { justify-content: flex-start; white-space: normal; }
+.bar-compact .bar .cta { justify-content: center; }
+.bar-compact .bar .lbl { position: static; width: auto; height: auto; clip: auto; }
+.bar-compact .bar .bar-who:not(:empty) { display: block; }
 </style>
-<header class="brand">
-    <div class="brand-in">
-        {% if brand_logo %}
-            <span class="brand-mark"><img src="{{ brand_logo }}" alt="{{ brand_name }}"></span>
-        {% else %}
-            <span class="brand-mark"><span class="brand-word">{{ brand_name }}</span></span>
-        {% endif %}
-        <span class="brand-txt">
-            <span class="brand-title">{{ page_title }}</span>
-            <span class="brand-sub" id="brandWho">{{ page_sub }}</span>
-        </span>
-        {% block brand_actions %}{% endblock %}
-        <span class="acts-start"></span>
-        {% if extra_actions %}<span class="brand-extra ghost-links">{{ extra_actions|safe }}</span>{% endif %}
-        <button type="button" id="tourBtn" class="ghost square fold-3" aria-label="Uruchom przewodnik"
-                title="Przewodnik po stronie">?</button>
-        <button type="button" id="themeToggle" class="ghost fold-2" aria-label="Motyw: auto — kliknij, żeby zmienić">
-            <svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
-            <span class="lbl">Motyw: auto</span>
+<header class="bar">
+    <div class="bar-in">
+        <a class="logo" href="{{ base }}/" aria-label="{{ brand_name }}, sprawdzanie plików">
+            {% if brand_logo %}<img src="{{ brand_logo }}" height="40" alt="{{ brand_name }}">
+            {% else %}{{ brand_name }}{% endif %}
+        </a>
+        <button type="button" id="brandDot" class="dot" aria-expanded="false" aria-controls="brandMenu">
+            <span class="dot-mark" aria-hidden="true"></span><span class="dot-label" id="brandDotLabel">Menu</span>
         </button>
-        <button type="button" id="loginBtn" class="ghost fold-1" hidden aria-label="Zaloguj się" title="Zaloguj się">
-            <svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
-            <span class="lbl">Zaloguj się</span>
-        </button>
-        <button type="button" id="logoutBtn" class="ghost fold-1" hidden aria-label="Wyloguj" title="Wyloguj">
-            <svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>
-            <span class="lbl">Wyloguj</span>
-        </button>
-        <span class="brand-menu">
-            <button type="button" id="brandBurger" class="ghost square" aria-label="Menu" aria-expanded="false" aria-controls="brandMenu">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
-            </button>
-            <div class="hmenu" id="brandMenu" hidden>
-                <button type="button" class="menu-row fold-3" data-act="tour">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 015.8 1c0 2-3 3-3 3M12 17h.01"/></svg>
-                    Przewodnik po stronie</button>
-                <button type="button" class="menu-row fold-2" data-act="theme">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
-                    Tryb ciemny / jasny</button>
-                <button type="button" class="menu-row fold-1" id="loginMenu" hidden data-act="login">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
-                    Zaloguj się</button>
-                <button type="button" class="menu-row fold-1" id="logoutMenu" hidden data-act="logout">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>
-                    Wyloguj</button>
+        <div class="bar-panel" id="brandMenu">
+            <nav class="nav" aria-label="Główna">
+                <ul class="pill">
+                    <li><a href="{{ base }}/"{% if request.path in ('/', '/plik') %} aria-current="page"{% endif %}>Sprawdź plik</a></li>
+                    <li><a href="{{ base }}/szablony"{% if request.path == '/szablony' %} aria-current="page"{% endif %}>Szablony</a></li>
+                    {# The shop's product models are not published (the proxy answers 404 there), so
+                       the link shows only where the page is open without the session gate. #}
+                    {% if not gated %}<li><a href="{{ base }}/produkt3d"{% if request.path.startswith('/produkt3d') %} aria-current="page"{% endif %}>Wizualizacja 3D</a></li>{% endif %}
+                    <li><button type="button" id="tourBtn">Jak to działa</button></li>
+                    <li><a href="{{ base }}/plik#dla-drukarni">Dla drukarni</a></li>
+                    {% if guide_url %}<li><a href="{{ guide_url }}" target="_blank" rel="noopener">Przewodnik PDF</a></li>{% endif %}
+                </ul>
+            </nav>
+            <div class="bar-tools">
+                <span class="bar-who" id="brandWho"></span>
+                {% if extra_actions %}<span class="brand-extra">{{ extra_actions|safe }}</span>{% endif %}
+                <button type="button" id="themeToggle" class="tool icon" aria-label="Motyw: auto — kliknij, żeby zmienić" title="Motyw">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+                    <span class="lbl">Motyw: auto</span>
+                </button>
+                <button type="button" id="loginBtn" class="tool" hidden>Zaloguj się</button>
+                <button type="button" id="logoutBtn" class="tool" hidden>Wyloguj</button>
+                <a class="tool cta" id="barCta" href="{{ base }}/plik">Wybierz plik do sprawdzenia</a>
             </div>
-        </span>
+        </div>
     </div>
 </header>
+{% if page_title %}
+<div class="bar-strip"><div class="bar-strip-in"><b>{{ page_title }}</b>{% if page_sub %}<span>{{ page_sub }}</span>{% endif %}</div></div>
+{% endif %}
 <script>
 /* The bar's own behaviour — self-contained, because not every page includes the session script.
    Session state is read the way the status page reads it: the token the shop's login left in
@@ -194,13 +166,12 @@ body.hero-page header.brand {
         const logged = GATED && !!token();
         if (GATED) mirrorCookie();
         $('loginBtn').hidden = !(GATED && !logged && LOGIN_URL);
-        $('loginMenu').hidden = $('loginBtn').hidden;
         $('logoutBtn').hidden = !logged;
-        $('logoutMenu').hidden = !logged;
         if (logged) {
             const name = who(token());
-            $('brandWho').textContent = name ? `Zalogowany: ${name}` : 'Zalogowany';
-            $('brandWho').classList.add('who');
+            const line = name ? `Zalogowany: ${name}` : 'Zalogowany';
+            $('brandWho').textContent = line;      // shown in the dot's list
+            $('logoutBtn').title = line;           // and on hover in the full row
         }
     }
     function login() {
@@ -248,35 +219,37 @@ body.hero-page header.brand {
     window.PrepressTour = { start: tour };
 
     document.addEventListener('DOMContentLoaded', () => {
+        const bar = document.querySelector('header.bar');
+        const row = bar.querySelector('.bar-in');
+        const dot = $('brandDot');
+        function setMenu(open) {
+            bar.classList.toggle('open', open);
+            dot.setAttribute('aria-expanded', String(open));
+            $('brandDotLabel').textContent = open ? 'Zamknij' : 'Menu';
+        }
+        function closeMenu() { setMenu(false); }
+        /* The measured switch: lay the full row out, and if it is wider than its box the dot
+           takes the links. Done in one task, so nothing of the measuring is painted. */
+        function fitBar() {
+            const root = document.documentElement;
+            root.classList.remove('bar-compact');
+            const compact = row.scrollWidth > row.clientWidth;
+            root.classList.toggle('bar-compact', compact);
+            if (!compact) closeMenu();
+        }
+        // A page without guide steps has nothing to show behind „Jak to działa".
+        $('tourBtn').hidden = !(window.PREPRESS_TOUR || []).length;
         paint();
-        // The page's own links, mirrored into the menu for the widths that fold them.
-        const menu0 = $('brandMenu');
-        document.querySelectorAll('.brand-extra a').forEach((link) => {
-            const row = document.createElement('button');
-            row.type = 'button';
-            row.className = 'menu-row extra';
-            row.textContent = link.textContent.trim();
-            row.addEventListener('click', () => { window.location.href = link.href; });
-            menu0.insertBefore(row, menu0.firstChild);
-        });
+        fitBar();
+        window.addEventListener('resize', fitBar);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitBar);
+
         $('loginBtn').addEventListener('click', login);
         $('logoutBtn').addEventListener('click', logout);
-        $('tourBtn').addEventListener('click', tour);
-        const burger = $('brandBurger'), menu = $('brandMenu');
-        burger.addEventListener('click', () => {
-            menu.hidden = !menu.hidden;
-            burger.setAttribute('aria-expanded', String(!menu.hidden));
-        });
-        document.addEventListener('click', (e) => {
-            if (!e.target.closest('.brand-menu')) { menu.hidden = true; burger.setAttribute('aria-expanded', 'false'); }
-        });
-        menu.addEventListener('click', (e) => {
-            const act = e.target.closest('[data-act]')?.dataset.act;
-            menu.hidden = true;
-            if (act === 'tour') tour();
-            if (act === 'theme') $('themeToggle').click();
-            if (act === 'login') login();
-            if (act === 'logout') logout();
+        $('tourBtn').addEventListener('click', () => { closeMenu(); tour(); });
+        dot.addEventListener('click', () => setMenu(!bar.classList.contains('open')));
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && bar.classList.contains('open')) { closeMenu(); dot.focus(); }
         });
     });
 })();

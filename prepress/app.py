@@ -105,6 +105,11 @@ BRAND_ICON_ENV = "PREPRESS_BRAND_ICON"
 # The shop's own "how to prepare a file" document. A URL for the same reason as the logo: the guide
 # is the shop's content — its FTP, its prices, its products — not this project's. Unset = no link.
 GUIDE_URL_ENV = "PREPRESS_GUIDE_URL"
+# The start page's hero pictures: a directory of the shop's own product cut-outs on a transparent
+# ground, configured and never committed, for the same reason as the logo. Any of the three may be
+# missing; with none the hero is the column alone.
+HERO_DIR_ENV = "PREPRESS_HERO_DIR"
+HERO_FILES = {"left": "hero-left.webp", "right": "hero-right.webp", "whole": "hero.webp"}
 # Somewhere to say "this person is using the checker", for a shop that wants to know. A URL, so
 # the app stays free of anyone's alerting: whatever is listening decides what an alert means.
 VISIT_WEBHOOK_ENV = "PREPRESS_VISIT_WEBHOOK"
@@ -461,7 +466,7 @@ def require_admin(view):
 
 # ── Customer surface ────────────────────────────────────────────────────────
 
-@app.route("/")
+@app.route("/szablony")
 def generator_page():
     return render_template("generator.html", materials=materials.load())
 
@@ -480,15 +485,19 @@ def _resolve_from_request(payload):
     width = item.parse_dimension(payload.get("width"), unit)
     height = item.parse_dimension(payload.get("height"), unit)
     return item.resolve(material, width, height, label=payload.get("label", ""),
-                        scale=payload.get("scale") or None)
+                        scale=payload.get("scale") or None,
+                        finishing=item.finishing_from_request(payload))
 
 
 def _refusal(error):
     """An ItemError as JSON: the CODE for the caller to branch on, plus the shop's own wording."""
+    return jsonify(_refusal_payload(error)), 400
+
+
+def _refusal_payload(error):
     overrides = materials.load_messages()
     code = error.notice["code"]
-    return jsonify({"code": code,
-                    "error": messages.render(code, error.notice.get("values"), overrides)}), 400
+    return {"code": code, "error": messages.render(code, error.notice.get("values"), overrides)}
 
 
 @app.route("/api/resolve", methods=["POST"])
@@ -525,14 +534,36 @@ def api_template():
                      as_attachment=True, download_name=name)
 
 
+@app.route("/")
 @app.route("/plik")
 def check_page():
     """The customer check: drop a file, read the verdict, watch it on the flag.
 
-    At /plik rather than /sprawdz because a shop publishing this mounts the whole app under a word
-    of its own, and a mount called /sprawdz would then serve this page at /sprawdz/sprawdz, which
-    is not an address to hand to a customer. The landing page is `/`, and its CTA points here."""
-    return render_template("sprawdz.html")
+    The landing page (`/`) and /plik are the same page: /plik is where the login sends a customer
+    back to with the file they dropped, and the address older links and e-mails carry. Not
+    /sprawdz, because a shop mounts the whole app under a word of its own and a mount called
+    /sprawdz would serve this at /sprawdz/sprawdz. The template generator lives at /szablony."""
+    return render_template("sprawdz.html", hero=_hero_pictures())
+
+
+def _hero_file(slot):
+    directory = (os.environ.get(HERO_DIR_ENV) or "").strip()
+    path = os.path.join(directory, HERO_FILES[slot]) if directory else ""
+    return path if path and os.path.isfile(path) else None
+
+
+def _hero_pictures():
+    """{slot: url} for the hero pictures the shop has configured, stamped like `asset()`."""
+    return {slot: "%s/hero/%s?v=%d" % (base_path(), slot, int(os.path.getmtime(_hero_file(slot))))
+            for slot in HERO_FILES if _hero_file(slot)}
+
+
+@app.route("/hero/<slot>")
+def hero_picture(slot):
+    path = _hero_file(slot) if slot in HERO_FILES else None
+    if not path:
+        return jsonify({"error": "Nie ma takiego obrazu."}), 404
+    return send_file(path, mimetype="image/webp", max_age=14400)
 
 
 @app.route("/model/<token>")
@@ -1056,14 +1087,16 @@ def design_page(token):
 
 @app.route("/api/templates/<token>/sheet.png")
 def api_template_sheet(token):
-    """The customer sheet as a picture: the editor's background and its pixel grid."""
+    """The customer sheet as a picture: the editor's background and its pixel grid. `?side=2`: a
+    two-sided sheet's TYŁ page, which a 3D model's back wears."""
     from . import design
 
     template = materials.get_template(token)
     if not template:
         return jsonify({"error": "Nie znamy takiego szablonu — odśwież stronę."}), 404
+    back = request.args.get("side") == "2" and from_template.sides_of(template) == 2
     try:
-        png = design.sheet_png(template, DESIGN_SHEET_LONG_EDGE_PX)
+        png = design.sheet_png(template, DESIGN_SHEET_LONG_EDGE_PX, page_index=1 if back else 0)
     except from_template.TemplateError as error:
         return jsonify({"error": str(error)}), 409
     return send_file(io.BytesIO(png), mimetype="image/png", max_age=3600)
@@ -1192,34 +1225,85 @@ def api_recheck(token):
 
 def _judge(data, filename, form, token=None):
     """The check itself, over bytes already in hand. `form` carries the customer's choices."""
-    # Which page of the customer's file is being judged (0-based). The whole pipeline always took
-    # a page_index; the endpoint simply never passed one, so a 4-page file was silently judged by
-    # page 1 alone.
+    if form.get("pages") == "all":
+        return _judge_pages(data, filename, form, token)
+    page_index = _form_page(form)
+    payload, status = _judgement(data, filename, form, token, page_index)
+    records, batch_page_count = _record_verdict(token, page_index, _verdict_record(payload))
+    # Only a token that was once batched answers with `combined`: every other single check stays
+    # exactly what it was before batches existed.
+    if batch_page_count:
+        payload["combined"] = _combined(batch_page_count, records, materials.load_messages())
+    return jsonify(payload), status
+
+
+def _form_page(form):
+    """Which page of the customer's file is being judged (0-based). The whole pipeline always took
+    a page_index; the endpoint simply never passed one, so a 4-page file was silently judged by
+    page 1 alone. In a batch it is the page to start from."""
     try:
-        page_index = max(int(form.get("page") or 0), 0)
+        return max(int(form.get("page") or 0), 0)
     except ValueError:
-        page_index = 0
-    # A flat raster (TIFF, JPEG, PNG) or a PDF. A raster has no stamp and no page to match, so it
-    # goes straight to the fourth rung: the customer names material and size, and the pixels are
-    # judged against them (`raster.py`). Its "page" is what its DPI tag implies, when plausible.
+        return 0
+
+
+def _kind_and_pages(data):
+    """(kind, page_count, answer): `answer` is the (payload, status) for a file that cannot even be
+    opened, else None.
+
+    A flat raster (TIFF, JPEG, PNG) or a PDF. A raster has no stamp and no page to match, so it
+    goes straight to the fourth rung: the customer names material and size, and the pixels are
+    judged against them (`raster.py`). Its "page" is what its DPI tag implies, when plausible."""
     kind = "raster" if raster.is_raster(data) else "pdf"
+    import pikepdf as _pikepdf
     try:
         if kind == "raster":
             page_count = raster.page_count(data)
         else:
-            import pikepdf as _pikepdf
             with _pikepdf.open(io.BytesIO(data)) as _pdf:
                 page_count = len(_pdf.pages)
-    except Exception:                               # noqa: BLE001 — an unreadable file is a verdict
-        return jsonify({"recognised": False, "reason": "The file could not be read."}), 200
+    except _pikepdf.PasswordError:
+        # Its own answer: the customer can fix this one, "could not be read" tells them nothing.
+        return kind, 0, ({"recognised": False, "reason": "password",
+                          "error": messages.render("password_protected", {},
+                                                   materials.load_messages())}, 200)
+    except Exception:                             # noqa: BLE001 — an unreadable file is a verdict
+        return kind, 0, ({"recognised": False, "reason": "The file could not be read."}, 200)
+    return kind, page_count, None
+
+
+def _page_picture(data, geometry, kind, page_index):
+    """One page of a customer's file as the texture the 3D scene wears (/api/check).
+    2800 px on the longest side: a 3 m flag keeps ~750 px across its width, enough for the small
+    print to survive an oblique camera."""
+    if kind == "raster":
+        return raster.preview_png(data, page_index, max_pixels=DESIGN_TEXTURE_LONG_EDGE_PX)
+    return shape.render_preview(geometry, page_index, max_pixels=DESIGN_TEXTURE_LONG_EDGE_PX)
+
+
+def _judgement(data, filename, form, token, page_index):
+    """One page judged: (payload, status). The single judging path — a batch calls it per page."""
+    # A batch (`pages=all`) answers for many pages at once: no 2800 px picture per page, and no
+    # "send each design as its own file" finding, which contradicts the batch itself.
+    batch = form.get("pages") == "all"
+    kind, page_count, answer = _kind_and_pages(data)
+    if answer:
+        return answer
     if page_index >= page_count:
-        return jsonify({"error": f"Ten plik ma {page_count} stron — strony "
-                                 f"{page_index + 1} w nim nie ma."}), 400
+        return {"error": f"Ten plik ma {page_count} stron — strony "
+                         f"{page_index + 1} w nim nie ma."}, 400
+    page_facts = ({"page_rotate": None, "annotations_found": None} if kind == "raster"
+                  else identify.judged_page_facts(data, page_index))
+    # Everything GEOMETRIC — size, boxes, die, outlines, image rectangles, ink, preview — is read
+    # off `geometry`: a turned page with its `/Rotate` applied, the frame pdfium always rendered in
+    # (plan 2.4). Metadata, the stamp and glyph heights still read `data`. A raster turns itself
+    # (`raster.py`, EXIF), and an upright page is judged on the very bytes sent.
+    geometry = identify.upright(data, page_index) if page_facts["page_rotate"] else data
     try:
         page_mm = (raster.page_mm(data, page_index) if kind == "raster"
-                   else identify.page_size_mm(data, page_index))
+                   else identify.page_size_mm(geometry, page_index))
     except Exception:                               # noqa: BLE001 — an unreadable page is a verdict
-        return jsonify({"recognised": False, "reason": "The page size could not be read."}), 200
+        return {"recognised": False, "reason": "The page size could not be read."}, 200
 
     # The identification ladder, in the ROADMAP's order: the stamp, then — for the years of files
     # made on the OLD Illustrator templates — geometry as a HINT the human confirms. `template` is
@@ -1230,11 +1314,15 @@ def _judge(data, filename, form, token=None):
     confirmed = (form.get("template") or "").strip()
     material_token = (form.get("material") or "").strip()
     free_size = False
+    # The stored template (or {} for a material-and-size) a stamp WE built came from. Such a stamp
+    # has no `mirrored` of its own, unlike one read off a back page we generated (plan §2.6).
+    server_built = None
     if confirmed:
         template = materials.get_template(confirmed)
         if not template:
-            return jsonify({"error": "Nie znamy takiego szablonu — odśwież stronę."}), 404
+            return {"error": "Nie znamy takiego szablonu — odśwież stronę."}, 404
         stamp = from_template.stamp_payload(template)
+        server_built = template
         assumed = True
     elif material_token:
         # The fourth rung: no template at all — a banner, a board, a sticker. The customer names the
@@ -1245,19 +1333,22 @@ def _judge(data, filename, form, token=None):
         try:
             resolved = _resolve_from_request({"material": material_token, "scale": 1,
                                               "width": form.get("width"),
-                                              "height": form.get("height")})
+                                              "height": form.get("height"),
+                                              **{field: form.get(field)
+                                                 for field in item.TUNNEL_FIELDS.values()}})
         except item.ItemError as error:
-            return _refusal(error)
+            return _refusal_payload(error), 400
         resolved["spec_strip_mm"] = 0.0
         stamp = generate.stamp_payload(resolved)
+        server_built = {}
         assumed = True
         free_size = True
     elif kind == "raster":
         named, stated = named_size.parse_mm(filename)
-        return jsonify({"recognised": False, "reason": "raster", "kind": kind,
-                        "candidates": [], "page_mm": page_mm,
-                        "named_size_mm": list(named_size.reconcile(named, stated, page_mm) or [])
-                        or None, "token": token}), 200
+        return {"recognised": False, "reason": "raster", "kind": kind,
+                "candidates": [], "page_mm": page_mm, "page_count": page_count,
+                "named_size_mm": list(named_size.reconcile(named, stated, page_mm) or [])
+                or None, "token": token}, 200
     else:
         found = identify.read_stamp(data, page_index)
         if not found:
@@ -1267,6 +1358,7 @@ def _judge(data, filename, form, token=None):
             printed = materials.get_template(identify.printed_token(data, page_index) or "")
             if printed:
                 stamp = from_template.stamp_payload(printed)
+                server_built = printed
                 assumed = False
             else:
                 # The NAME is the second witness: a file saved off our template at a drifted page
@@ -1276,7 +1368,7 @@ def _judge(data, filename, form, token=None):
                 # The file's own die-lines rank the templates on this page size (fingerprint.py):
                 # every gate's siatka is a 2300 × 2300 mm page, but only one has these panels.
                 try:
-                    uploaded = outline.candidates(data, page_index)
+                    uploaded = outline.candidates(geometry, page_index)
                 except Exception:                   # noqa: BLE001 — unreadable vectors = no fingerprint
                     uploaded = []
                 ranked = fingerprint.rank(materials.load_templates(), page_mm, uploaded)
@@ -1293,14 +1385,19 @@ def _judge(data, filename, form, token=None):
                 decisive = fingerprint.best(ranked)
                 # page_mm and the name's size ride along so the page can pre-fill the picker and
                 # offer a choice when the two disagree; `best` is the die the file's own lines name.
-                return jsonify({"recognised": False, "reason": found["reason"],
-                                "candidates": candidates, "best": decisive["token"] if decisive else None,
-                                "page_mm": page_mm,
-                                "named_size_mm": list(named) if named else None,
-                                "token": token}), 200
+                return {"recognised": False, "reason": found["reason"],
+                        "candidates": candidates, "best": decisive["token"] if decisive else None,
+                        "page_mm": page_mm, "page_count": page_count,
+                        "named_size_mm": list(named) if named else None,
+                        "token": token}, 200
         else:
             stamp = found["stamp"]
             assumed = False
+    # The back is printed mirrored, so its tunnel sits on the other side of the file. A stamp read
+    # off the file already says so; mirroring it again would swap the sides back.
+    if (server_built is not None and form.get("side") == "back"
+            and from_template.back_mirrored(server_built)):
+        stamp = {**stamp, "mirrored": True}
     expected = identify.stamped_geometry(stamp)
     # Which separation is the knife, when the customer said (the page offers the file's own list).
     cut_spot = (form.get("cut") or "").strip() or None
@@ -1315,8 +1412,9 @@ def _judge(data, filename, form, token=None):
     # The back of a pair is the front seen through the fabric, so its outlines are reflected too.
     template_lines = from_template.template_lines_mm(
         template_record, mirrored=form.get("side") == "back") if template_record else None
-    facts = dict(measure.measure(data, measured_at, page_index, cut_spot=cut_spot,
-                                 template_lines=template_lines, locate_template_lines=assumed))
+    facts = dict(measure.measure(geometry, measured_at, page_index, cut_spot=cut_spot,
+                                 template_lines=template_lines, locate_template_lines=assumed,
+                                 text_pdf=data))
     facts["cut_spot"] = cut_spot
     # The scale the page's own millimetres are at, for the rules that weigh page geometry — the
     # die, a declared TrimBox — against the template's full-size numbers (`rules._page_scale`).
@@ -1335,7 +1433,7 @@ def _judge(data, filename, form, token=None):
                for o in (template_record.get("outlines") or [])]
         try:
             # The page being judged — page 1's outlines used to answer for every page (2026-09-30).
-            uploaded = outline.candidates(data, page_index)
+            uploaded = outline.candidates(geometry, page_index)
         except Exception:                           # noqa: BLE001 — unreadable vectors = no guides
             uploaded = []
         facts["guides_present"] = any(
@@ -1354,8 +1452,10 @@ def _judge(data, filename, form, token=None):
         and max(blank[0] / max(expected["brutto_mm"][0], 1),
                 blank[1] / max(expected["brutto_mm"][1], 1)) > 0.3)
     # The judged page's own boxes: a check of page 2 read page 1's TrimBox until 2026-09-30.
-    facts["declared_boxes_mm"] = ({} if kind == "raster"
-                                  else identify.declared_boxes_mm(data, page_index))
+    box_rects = {} if kind == "raster" else identify.declared_box_rects_mm(geometry, page_index)
+    facts["declared_boxes_rect_mm"] = box_rects
+    facts["declared_boxes_mm"] = identify.box_sizes_mm(box_rects)
+    facts.update(page_facts)
     # What the objects declare: fonts, colour spaces, colorants, overprint, page count, producer.
     # `readable` and `reason` are dropped rather than merged — the render already reported why it
     # could not measure, and two facts under one name is how a verdict quietly loses its reason.
@@ -1371,7 +1471,7 @@ def _judge(data, filename, form, token=None):
     material = materials.get(expected["material_id"] or "")
     wording = materials.load_messages()
     findings = rules.run(facts, expected, material,
-                         levels=materials.load_rule_levels(), wording=wording)
+                         levels=materials.effective_levels(material), wording=wording)
     if bare_template:
         findings = []
     # The die line travels with the FRONT file of a two-file pair: the tył of a dwustronna flag
@@ -1380,19 +1480,19 @@ def _judge(data, filename, form, token=None):
     # pairs, so a single-file check never sends the field.
     if form.get("side") == "back":
         findings = [finding for finding in findings if finding["id"] != "cut_path"]
+    if batch:
+        findings = [finding for finding in findings if finding["code"] != "check.page_count.many"]
     # The uploaded page as a texture, straight back in the response. Base64 on purpose: the
     # customer's bytes still never touch the disk, so there is nothing to retain or leak — the
     # raster lives exactly as long as the response does.
     try:
-        # 2800 px on the longest side: a 3 m flag keeps ~750 px across its width, enough for the
-        # small print to survive an oblique camera. The admin preview stays at its own size — this
-        # raster is a TEXTURE, that one is a picture to recognise a shape in.
-        preview_png = base64.b64encode(
-            raster.preview_png(data, page_index, max_pixels=2800) if kind == "raster"
-            else shape.render_preview(data, page_index, max_pixels=2800)).decode()
+        # The admin preview stays at its own size — this raster is a TEXTURE, that one is a
+        # picture to recognise a shape in.
+        preview_png = None if batch else base64.b64encode(
+            _page_picture(data, geometry, kind, page_index)).decode()
     except Exception:                               # noqa: BLE001 — the verdict outranks the picture
         preview_png = None
-    return jsonify({"recognised": True, "expected": expected, "page_mm": page_mm,
+    return {"recognised": True, "expected": expected, "page_mm": page_mm,
                     "kind": kind,
                     # Send this back to /api/recheck/<token> instead of the file again.
                     "token": token,
@@ -1422,12 +1522,116 @@ def _judge(data, filename, form, token=None):
                     "material": material, "checks": findings,
                     "summary": (messages.render("summary.bare_template", {}, wording)
                                 if bare_template
-                                else rules.summarise(findings, wording))})
+                                else rules.summarise(findings, wording))}, 200
+
+
+# ── Batch check: every page of one file, one verdict ────────────────────────
+# Opt-in by `pages=all` on the three check routes (docs/plan-batch-check.md). The generator issues
+# at most MAX_QUEUE_ITEMS stamped pages in one PDF, so that covers every file this tool made.
+MAX_BATCH_PAGES = MAX_QUEUE_ITEMS
+# Cloudflare cuts a proxied response at 100 s; 30 s leaves room for two full requests queued ahead
+# of this one plus one 7 s page overrun (Stage 0 measurements). The loop never stops a page halfway.
+BATCH_TIME_BUDGET_SECONDS = 30
+
+
+def _judge_pages(data, filename, form, token):
+    """Judge pages in order from `page` until the time budget runs out — at least one per request —
+    and answer with `next_page` for the caller to continue from (null when the last page is done)."""
+    _kind, page_count, answer = _kind_and_pages(data)
+    if answer:
+        return jsonify(answer[0]), answer[1]
+    if page_count > MAX_BATCH_PAGES:
+        error = messages.render("batch_too_many_pages", {"pages": page_count, "limit": MAX_BATCH_PAGES},
+                                materials.load_messages())
+        # The upload stays held: its token keeps the single-page path open.
+        return jsonify({"code": "batch_too_many_pages", "error": error, "token": token,
+                        "page_count": page_count}), 400
+    _mark_batched(token, page_count)
+    started = time.monotonic()
+    page = _form_page(form)
+    entries, judged_now, records = [], {}, {}
+    while page < page_count and (not entries
+                                 or time.monotonic() - started < BATCH_TIME_BUDGET_SECONDS):
+        payload, status = _judgement(data, filename, form, token, page)
+        judged_now[page] = _verdict_record(payload)
+        records, _ = _record_verdict(token, page, judged_now[page])
+        entries.append(dict(payload, page=page, status=status))
+        page += 1
+    # This request's own pages answer even when the held upload was evicted meanwhile.
+    combined = _combined(page_count, {**records, **judged_now}, materials.load_messages())
+    return jsonify({"token": token, "page_count": page_count,
+                    "next_page": page if page < page_count else None,
+                    "pages": entries, "combined": combined}), 200
+
+
+def _verdict_record(payload):
+    """What one judged page leaves behind for the combined verdict: its state, its level, and its
+    red and amber findings by code and title."""
+    if not payload.get("recognised"):
+        return {"state": "unjudged", "level": None, "problems": [], "template_token": None}
+    problems = [{"level": finding["level"], "code": finding["code"], "title": finding["title"]}
+                for finding in payload["checks"] if finding["level"] in ("red", "amber")]
+    levels = {problem["level"] for problem in problems}
+    return {"state": "bare" if payload["bare_template"] else "judged",
+            "level": "red" if "red" in levels else "amber" if levels else "green",
+            "problems": problems, "template_token": payload["template_token"]}
+
+
+def _mark_batched(token, page_count):
+    with _held_lock:
+        held = _held_uploads.get(token)
+        if held is not None:
+            held["batch_page_count"] = page_count
+
+
+def _record_verdict(token, page, record):
+    """File one page's record on its held upload. Returns (every page's record so far, the batch's
+    page count — None until the token was batched).
+
+    shortcut: a saved design read back from disk (`_kept_design`) is a fresh dict each time, so its
+    records do not survive between requests and its `combined` covers only the current request's
+    pages; fine while editor designs are generator output finished in one or two requests — move
+    the records to their own `_batch_verdicts[token]` under `_held_lock` if shops batch saved designs."""
+    with _held_lock:
+        held = _held_uploads.get(token)
+        if held is None:
+            return {page: record}, None
+        held.setdefault("verdicts", {})[page] = record
+        return dict(held["verdicts"]), held.get("batch_page_count")
+
+
+def _combined(page_count, records, wording):
+    """One verdict for the whole file. Red if any page is red; else incomplete while any page is
+    unjudged, a bare template or not reached; else amber if any page is amber; else green."""
+    pages = [records.get(page) for page in range(page_count)]
+    without_verdict = [page for page, record in enumerate(pages)
+                       if record is None or record["state"] != "judged"]
+    levels = {record["level"] for record in pages if record}
+    # By code, so "Spad" on forty pages is one item: the per-page detail is in the page rows.
+    problems = list({problem["code"]: problem
+                     for record in pages if record for problem in record["problems"]}.values())
+    if "red" in levels:
+        level = "red"
+    elif without_verdict:
+        level = "incomplete"
+    else:
+        level = "amber" if "amber" in levels else "green"
+    parts = [rules.summarise(problems, wording)] if problems else []
+    if without_verdict:
+        parts.append(messages.render("summary.incomplete", {
+            "count": len(without_verdict),
+            "pages": ", ".join(str(page + 1) for page in without_verdict)}, wording))
+    return {"level": level,
+            "summary": " · ".join(parts) or messages.render("summary.ok", {}, wording),
+            "complete": all(record is not None for record in pages), "page_count": page_count,
+            "judged": [page for page, record in enumerate(pages) if record and record["state"] == "judged"],
+            "unjudged": [page for page, record in enumerate(pages) if record and record["state"] != "judged"]}
 
 
 # The report is built from what the page already holds, so a huge body is abuse, not a big job.
 MAX_REPORT_BODY_BYTES = 12 * 1024 * 1024
-MAX_REPORT_ROWS = 200
+# A batch report: 50 pages at about ten rows each.
+MAX_REPORT_ROWS = 500
 
 
 @app.route("/api/report", methods=["POST"])
@@ -1443,6 +1647,8 @@ def api_report():
     payload = request.get_json(silent=True) or {}
     if not isinstance(payload.get("checks"), list):
         return jsonify({"error": "Brak wyniku kontroli do zapisania."}), 400
+    if len(payload["checks"]) > MAX_REPORT_ROWS:
+        return jsonify({"error": "Raport ma za dużo wierszy."}), 400
     # The report is laid out from whatever the client sent: only strings of a sane length, only
     # dict rows, a bounded number of them — a payload is not a document.
     text = lambda value, cap: str(value if isinstance(value, (str, int, float)) else "")[:cap]  # noqa: E731
@@ -1454,8 +1660,8 @@ def api_report():
         "legend": text(payload.get("legend"), 600),
         "overlay_png": payload.get("overlay_png") if isinstance(payload.get("overlay_png"), str) else None,
         "checks": [{"level": text(row.get("level"), 8), "title": text(row.get("title"), 500),
-                    "detail": text(row.get("detail"), 2000)}
-                   for row in payload["checks"][:MAX_REPORT_ROWS] if isinstance(row, dict)],
+                    "detail": text(row.get("detail"), 2000), "fix": text(row.get("fix"), 600)}
+                   for row in payload["checks"] if isinstance(row, dict)],
     }
     from . import report
     pdf_bytes = report.build_pdf(payload, brand=os.environ.get(BRAND_NAME_ENV) or "prepress-open")
@@ -2121,6 +2327,8 @@ def _model_map(raw):
         for key in ("name", "source", "residual", "turn", "mirror", "pairs", "space"):
             if key in entry:
                 kept[key] = entry[key]
+        if entry.get("side") == "back":  # wears the sheet's second page (a two-sided wall's back)
+            kept["side"] = "back"
         cleaned.append(kept)
     return {"faces": cleaned}, None
 
@@ -2277,6 +2485,7 @@ def api_admin_rules():
     return jsonify({"rule_ids": list(rules.RULE_IDS),
                     "levels": list(materials.RULE_LEVELS),
                     "labels": {rule_id: _rule_label(rule_id) for rule_id in rules.RULE_IDS},
+                    "groups": dict(rules.RULE_GROUPS),
                     "overrides": materials.load_rule_levels()})
 
 

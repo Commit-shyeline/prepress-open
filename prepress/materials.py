@@ -9,9 +9,12 @@ The store is a single JSON file, re-read whenever it changes on disk, so the adm
 every other process picks it up without a restart. No database until there is a reason for one.
 """
 import json
+import math
 import os
 import re
 import threading
+
+from .from_template import SAFE_SIDES
 
 DEFAULT_STORE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "materials.json")
@@ -113,7 +116,51 @@ def _validate(raw, existing_ids=()):
     for field in BOOLEAN_FIELDS:
         clean[field] = _as_boolean(raw.get(field))
     clean["notes"] = str(raw.get("notes", "")).strip()
+    if "rule_levels" in raw:
+        # Refused rather than stored as {}: silently emptying the map would wipe the settings.
+        if not isinstance(raw["rule_levels"], dict):
+            raise MaterialError("rule_levels must be an object.")
+        levels = _validate_rule_levels(raw["rule_levels"])
+        if levels:                                   # an empty map is left out of the file
+            clean["rule_levels"] = levels
+    if "finishing" in raw:
+        finishing = _validate_finishing(raw["finishing"])
+        if finishing:                                # no options offered is left out of the file
+            clean["finishing"] = finishing
     return clean
+
+
+def _validate_finishing(raw):
+    """What finishing the customer may choose on this material. Only a tunnel is built:
+    `{"tunnel": {"widths_mm": [50, 90], "sides": ["left", "top"]}}` — the widths offered and the
+    sides a tunnel may go on. Other kinds are dropped, so a store written by a later build loads."""
+    if not isinstance(raw, dict):
+        raise MaterialError("finishing must be an object.")
+    tunnel = raw.get("tunnel")
+    if tunnel is None:
+        return {}
+    if not isinstance(tunnel, dict):
+        raise MaterialError("finishing.tunnel must be an object.")
+    widths = []
+    for value in tunnel.get("widths_mm") or []:
+        if isinstance(value, bool):
+            raise MaterialError(f"A tunnel width must be a number of millimetres, got {value!r}.")
+        try:
+            width = float(value)
+        except (TypeError, ValueError):
+            raise MaterialError(f"A tunnel width must be a number of millimetres, got {value!r}.")
+        if not math.isfinite(width) or width <= 0 or width > 500:
+            raise MaterialError(f"A tunnel width of {value!r} mm is not possible — "
+                                "it must be above 0 and at most 500.")
+        widths.append(width)
+    sides = [str(side).strip().lower() for side in tunnel.get("sides") or []]
+    unknown = [side for side in sides if side not in SAFE_SIDES]
+    if unknown:
+        raise MaterialError(f"Unknown tunnel side {unknown[0]!r} — use {', '.join(SAFE_SIDES)}.")
+    if not widths or not sides:
+        return {}
+    return {"tunnel": {"widths_mm": sorted(set(widths)),
+                       "sides": [side for side in SAFE_SIDES if side in sides]}}
 
 
 def _as_boolean(value):
@@ -311,6 +358,12 @@ def load_rule_levels(path=None):
     return dict(_cache["rules"])
 
 
+def effective_levels(material, path=None):
+    """The severities to judge a file on `material` with: the shop's map, the material's own laid
+    over it. The most specific scope wins whole, so a material's "off" beats a shop "red"."""
+    return {**load_rule_levels(path), **((material or {}).get("rule_levels") or {})}
+
+
 def save_messages(overrides, path=None):
     """Replace the message overrides, keeping every other block untouched."""
     _write(path or DEFAULT_STORE, messages=_validate_messages(overrides))
@@ -434,6 +487,12 @@ def upsert(material, path=None):
     incoming = dict(material)
     material_id = str(incoming.get("id", "")).strip().lower()
     kept = [m for m in load(path) if m["id"] != material_id]
+    # A save that does not mention the levels or the finishing (a tab older than the field) keeps
+    # the stored value.
+    previous = get(material_id, path)
+    for field in ("rule_levels", "finishing"):
+        if field not in incoming and previous and previous.get(field):
+            incoming[field] = previous[field]
     # Validate against the OTHERS only, so editing a material is not rejected as a duplicate of
     # itself — the mistake that makes an admin panel infuriating.
     stored = _validate(incoming, existing_ids=[m["id"] for m in kept])

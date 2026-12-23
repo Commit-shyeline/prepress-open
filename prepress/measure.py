@@ -38,7 +38,7 @@ full-bleed background is SUPPOSED to fill the ring, so any-ink flagged every cor
 about type and logos, so what is measured is DETAIL — local contrast — because flat colour has almost
 none and lettering has a lot.
 """
-from . import die, raster, structure
+from . import PDFIUM_LOCK, die, raster, structure
 
 # Render fine enough that a millimetre is two pixels, which is well under any tolerance we judge on,
 # and coarse enough that a 5 m banner stays a sane raster.
@@ -78,15 +78,16 @@ def _render(pdf_bytes, page_index, artwork_height_mm=None, target_px_per_mm=TARG
     import numpy
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(pdf_bytes)
-    try:
-        page = document[page_index]
-        width_pt, height_pt = page.get_size()
-        width_mm = width_pt * 25.4 / 72
-        scale_px_per_mm = min(target_px_per_mm, MAX_RENDER_PX / max(width_mm, 1))
-        image = page.render(scale=scale_px_per_mm * 25.4 / 72).to_pil().convert("RGB")
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(pdf_bytes)
+        try:
+            page = document[page_index]
+            width_pt, height_pt = page.get_size()
+            width_mm = width_pt * 25.4 / 72
+            scale_px_per_mm = min(target_px_per_mm, MAX_RENDER_PX / max(width_mm, 1))
+            image = page.render(scale=scale_px_per_mm * 25.4 / 72).to_pil().convert("RGB")
+        finally:
+            document.close()
 
     array = numpy.asarray(image)
     if artwork_height_mm:
@@ -154,7 +155,8 @@ def _looks_like_a_guide(flags, inset_px, clearance_px):
     return not before.any() and not after.any()
 
 
-def measure(pdf_bytes, expected, page_index=0, cut_spot=None, template_lines=None, locate_template_lines=False):
+def measure(pdf_bytes, expected, page_index=0, cut_spot=None, template_lines=None, locate_template_lines=False,
+            text_pdf=None):
     """Everything the ink rules need, or Nones with a reason when it cannot be measured.
 
     `expected` is the stamped geometry, so the measurement knows where the boxes were without
@@ -163,6 +165,9 @@ def measure(pdf_bytes, expected, page_index=0, cut_spot=None, template_lines=Non
     — a shaped product's bleed is not the page edge, nor its safe area a rectangle.
     `locate_template_lines`: the file was not drawn on our page, so the lines are first moved onto the
     artwork (`die.located_offset`).
+    `text_pdf`: the file as sent, when `pdf_bytes` is its `identify.upright` copy — pdfium's glyph
+    boxes are axis-aligned in the content frame, so on that copy of a quarter-turned page a glyph's box
+    height is its width.
     """
     scale = expected.get("scale", 1) or 1
     artwork_height_mm = expected["brutto_mm"][1] / scale
@@ -186,7 +191,7 @@ def measure(pdf_bytes, expected, page_index=0, cut_spot=None, template_lines=Non
         {"rect_mm": p.get("rect_mm"), "dpi": _full_size_dpi(p["dpi"], scale),
          "placed_mm": list(p["placed_mm"])}
         for p in structure.significant_placements(placements) if p.get("rect_mm")]
-    facts["text_min_height_mm"] = _text_min_height_mm(data, page_index, scale)
+    facts["text_min_height_mm"] = _text_min_height_mm(text_pdf or data, page_index, scale)
     # The die, when the file draws one in a cut colorant: its geometry, and the share of its
     # perimeter with bare paper a bleed's width outside — sampled on the same render, or on a finer
     # one when the bleed is too few of its pixels (`_sampling_render`).
@@ -360,23 +365,24 @@ def _text_min_height_mm(pdf_bytes, page_index, scale):
     """
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(pdf_bytes)
-    try:
-        textpage = document[page_index].get_textpage()
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(pdf_bytes)
         try:
-            smallest_pt = None
-            for index in range(min(textpage.count_chars(), MAX_CHARS_MEASURED)):
-                left, bottom, right, top = textpage.get_charbox(index)
-                height_pt = top - bottom
-                if height_pt < MIN_GLYPH_PT or right - left < MIN_GLYPH_PT:
-                    continue
-                smallest_pt = height_pt if smallest_pt is None else min(smallest_pt, height_pt)
+            textpage = document[page_index].get_textpage()
+            try:
+                smallest_pt = None
+                for index in range(min(textpage.count_chars(), MAX_CHARS_MEASURED)):
+                    left, bottom, right, top = textpage.get_charbox(index)
+                    height_pt = top - bottom
+                    if height_pt < MIN_GLYPH_PT or right - left < MIN_GLYPH_PT:
+                        continue
+                    smallest_pt = height_pt if smallest_pt is None else min(smallest_pt, height_pt)
+            finally:
+                textpage.close()
+        except Exception:                            # noqa: BLE001 — unmeasurable text = no finding
+            return None
         finally:
-            textpage.close()
-    except Exception:                                # noqa: BLE001 — unmeasurable text = no finding
-        return None
-    finally:
-        document.close()
+            document.close()
     if smallest_pt is None:
         return None
     return round(smallest_pt * 25.4 / 72 * (scale or 1), 2)

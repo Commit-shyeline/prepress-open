@@ -182,8 +182,9 @@ Fourteen rules now run, and not one of them holds a threshold, a sentence or a s
   contains the string "RGB" (the profile's `/N` does the work), and a `Separation` is a colorant, not
   a colour mode.
 * **Severity is data.** A shop silences any rule or moves it between info, amber and red from the
-  panel, because "how bad is this" is a business judgement — RGB on a backlit banner and RGB on a
-  fine-art print are not the same problem. A PASS is never re-graded: asking for "fonts: red" flags a
+  panel, shop-wide or per material (a material's own level wins), because "how bad is this" is a
+  business judgement — RGB on a backlit banner and RGB on a fine-art print are not the same
+  problem. A PASS is never re-graded: asking for "fonts: red" flags a
   file with fonts, it does not call a clean file broken.
 * **The rules stopped writing sentences.** They were the last place in the engine that did. A finding
   is now a code plus its numbers, and `messages.py` holds the words — so the shop owns the wording of

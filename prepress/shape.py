@@ -17,7 +17,7 @@ COORDINATE_DECIMALS = 2
 
 # For deriving a bounding box when the caller has none. `offset` imports only the standard library,
 # so this direction cannot become a cycle.
-from . import offset  # noqa: E402
+from . import PDFIUM_LOCK, offset  # noqa: E402
 
 
 def to_svg_path(entry, page_height_mm, closed=None):
@@ -128,15 +128,16 @@ def render_preview(pdf_bytes, page_index=0, max_pixels=1400):
 
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(pdf_bytes)
-    try:
-        page = document[page_index]
-        width_pt, height_pt = page.get_size()
-        longest_pt = max(width_pt, height_pt) or 1
-        scale = min(2.0, max_pixels / longest_pt)
-        image = page.render(scale=scale).to_pil().convert("RGB")
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(pdf_bytes)
+        try:
+            page = document[page_index]
+            width_pt, height_pt = page.get_size()
+            longest_pt = max(width_pt, height_pt) or 1
+            scale = min(2.0, max_pixels / longest_pt)
+            image = page.render(scale=scale).to_pil().convert("RGB")
+        finally:
+            document.close()
     holder = io.BytesIO()
     image.save(holder, format="PNG", optimize=True)
     return holder.getvalue()

@@ -1,4 +1,4 @@
-"""The rule runner: sixteen rules, none of whose words or severities live in this file.
+"""The rule runner: the rules, none of whose words or severities live in this file.
 
 A rule is a function of `(facts, expected, material)` returning a finding or None.
 
@@ -14,9 +14,9 @@ Three things are deliberately NOT in this file:
 * the words — a rule emits a CODE plus numbers, and `messages.py` turns that into a sentence the shop
   can rewrite. The engine was never allowed to write a customer-facing sentence, and the rules used
   to be the one place that broke that;
-* the severity — a shop may silence any rule or move it between amber and red, because "how bad is
-  this" is a business judgement. RGB on a backlit banner and RGB on a fine-art print are not the same
-  problem, and only the shop knows which is which.
+* the severity — a shop, or one material, may silence any rule or move it between amber and red,
+  because "how bad is this" is a business judgement. RGB on a backlit banner and RGB on a fine-art
+  print are not the same problem, and only the shop knows which is which.
 
 A finding always carries its `id`, so a shop's severity choices survive a rewording, and the `values`
 behind the text, so a UI can show the numbers without parsing a sentence.
@@ -264,6 +264,40 @@ def check_declared_trim(facts, expected, material=None):
     return _finding("declared_trim", "red", "wrong", **values)
 
 
+def check_page_boxes(facts, expected, material=None):
+    """The visible page (CropBox) smaller than the sheet (MediaBox): a RIP may print the whole sheet.
+
+    Said at full size, like the declared trim. Info: it is a heads-up, and a file with no CropBox, or
+    one equal to the MediaBox (the exporter default), says nothing. Boxes that are not nested (a trim
+    or bleed box off the sheet) are a broken export and come first, at amber.
+    """
+    boxes = facts.get("declared_boxes_mm") or {}
+    if _boxes_not_nested(facts.get("declared_boxes_rect_mm") or {}):
+        return _finding("page_boxes", "amber", "not_nested")
+    media, crop = boxes.get("mediabox"), boxes.get("cropbox")
+    if not media or not crop:
+        return None
+    if all(abs(whole - visible) <= TOLERANCE_MM for whole, visible in zip(media, crop)):
+        return None
+    scale = _page_scale(facts, expected)
+    return _finding("page_boxes", "info", "crop_differs",
+                    crop_w=_mm(crop[0] * scale), crop_h=_mm(crop[1] * scale),
+                    media_w=_mm(media[0] * scale), media_h=_mm(media[1] * scale))
+
+
+def _boxes_not_nested(rects):
+    """A trim or bleed box past the sheet, or a trim box outside its bleed box: a broken export, the
+    cut would land off the page. Rounding of a fraction of a millimetre is not a break."""
+    def sticks_out(inner, outer):
+        return (inner[0] < outer[0] - TOLERANCE_MM or inner[1] < outer[1] - TOLERANCE_MM
+                or inner[2] > outer[2] + TOLERANCE_MM or inner[3] > outer[3] + TOLERANCE_MM)
+
+    media, bleed, trim = rects.get("mediabox"), rects.get("bleedbox"), rects.get("trimbox")
+    pairs = [(inner, outer) for inner, outer in ((trim, media), (bleed, media), (trim, bleed))
+             if inner and outer]
+    return any(sticks_out(inner, outer) for inner, outer in pairs)
+
+
 def check_template_guides_removed(facts, expected, material=None):
     """The template's own guide lines must not survive into the artwork.
 
@@ -316,9 +350,13 @@ def check_safe_area(facts, expected, material=None):
         return _finding("safe_area", "info", "unmeasured")
     if intrusion <= TOLERANCE_MM:
         return _finding("safe_area", "green", "ok")
+    # Per-side margins (a tunnel): the message states the largest, the one a designer most often
+    # misses (owner, 2026-11-19).
+    sides = [float(v) for v in (expected.get("safe_sides_mm") or {}).values() if v is not None]
     return _finding("safe_area", "amber", "intrusion",
                     regions=facts.get("safe_intrusion_regions_mm"),
-                    intrusion=f"{intrusion:.1f}", safe=_mm(expected["safe_mm"]))
+                    intrusion=f"{intrusion:.1f}",
+                    safe=_mm(max(sides) if sides else expected["safe_mm"]))
 
 
 def check_resolution(facts, expected, material=None):
@@ -371,6 +409,9 @@ def check_colour_mode(facts, expected=None, material=None):
     rgb = structure.rgb_colour_spaces(spaces)
     if rgb:
         return _finding("colour_mode", "amber", "rgb", spaces=", ".join(rgb[:MAX_NAMES_LISTED]))
+    # Before `icc`: a grey profile is a grey file, and "check the profile is CMYK" would mislead.
+    if all(space in structure.GRAY_COLOUR_SPACES for space in spaces):
+        return _finding("colour_mode", "info", "gray")
     if any("ICCBased" in space for space in spaces):
         return _finding("colour_mode", "info", "icc")
     return _finding("colour_mode", "green", "ok")
@@ -390,6 +431,31 @@ def check_spot_inks(facts, expected=None, material=None):
     if not inks:
         return None
     return _finding("spot_inks", "amber", "found", inks=", ".join(inks[:MAX_NAMES_LISTED]))
+
+
+def check_special_inks(facts, expected=None, material=None):
+    """White ink and varnish are named as such and never sent to CMYK. Info: a shop that cannot print
+    white raises it for its own materials. No green outcome — a file without them returns nothing."""
+    special = facts.get("special_inks")
+    if not special:
+        return None
+    return _finding("special_inks", "info", "found", inks=", ".join(special[:MAX_NAMES_LISTED]))
+
+
+def check_palette(facts, expected=None, material=None):
+    """An indexed-colour raster (a web PNG or GIF) steps visibly on a big print. Rasters only: a PDF's
+    Indexed spaces are unwrapped to their base, so a PDF says nothing here."""
+    if facts.get("raster_mode") not in structure.PALETTE_RASTER_MODES:
+        return None
+    return _finding("palette", "info", "found")
+
+
+def check_registration_colour(facts, expected=None, material=None):
+    """Artwork painted in "Registration" prints every ink at 100 % — a dark smear. Info: crop marks are
+    legitimately in Registration, and this reads the declared colour spaces, not what is drawn where."""
+    if not facts.get("uses_registration"):
+        return None
+    return _finding("registration_colour", "info", "found")
 
 
 def check_cut_path(facts, expected=None, material=None):
@@ -514,9 +580,12 @@ def check_fonts_converted(facts, expected=None, material=None):
         return None
     if not fonts or not facts.get("shows_text"):
         return _finding("fonts", "green", "ok")
+    # A font missing from the file is the sharper warning (the substitute is certain), so it wins.
+    not_embedded = facts.get("fonts_not_embedded")
+    outcome, named = ("not_embedded", not_embedded) if not_embedded else ("present", fonts)
     # The subset prefix (`AAAAAA+`) is how the FILE names a font, not how a human does.
-    readable = [name.split("+")[-1] for name in fonts[:MAX_NAMES_LISTED]]
-    return _finding("fonts", "amber", "present", fonts=", ".join(readable))
+    readable = [name.split("+")[-1] for name in named[:MAX_NAMES_LISTED]]
+    return _finding("fonts", "amber", outcome, fonts=", ".join(readable))
 
 
 def check_overprint(facts, expected=None, material=None):
@@ -597,15 +666,108 @@ def check_filename(facts, expected=None, material=None):
         return _finding("filename", "amber", "diacritics")
     if facts.get("extra_dots"):
         return _finding("filename", "amber", "dots")
+    if facts.get("has_spaces"):
+        return _finding("filename", "info", "spaces")
     return None
 
 
-RULES = (check_page_size, check_declared_trim, check_template_guides_removed,
+def check_extension(facts, expected=None, material=None):
+    """The extension must match what the bytes are: the shop's RIP and hot folders go by the extension.
+    Amber: deterministic, and the file is certainly mislabelled."""
+    content = facts.get("content_format")
+    extension = facts.get("extension")
+    if not content or not extension:
+        return None
+    if extension in structure.extensions_for(content):
+        return None
+    return _finding("extension", "amber", "mismatch", extension=extension, format=content)
+
+
+def _listed(names):
+    return ", ".join(names[:MAX_NAMES_LISTED])
+
+
+def check_layers(facts, expected=None, material=None):
+    """A hidden layer may still print on a RIP that ignores layer states; a layer excluded from
+    printing means the preview shows what the print will not. A clean file returns nothing."""
+    if facts.get("layers_hidden"):
+        return _finding("layers", "amber", "hidden", layers=_listed(facts["layers_hidden"]))
+    if facts.get("layers_non_printing"):
+        return _finding("layers", "amber", "non_printing",
+                        layers=_listed(facts["layers_non_printing"]))
+    return None
+
+
+def check_encryption(facts, expected=None, material=None):
+    """An owner-password file opens everywhere, but some RIPs refuse it or print it small. (A file
+    that needs a USER password never gets here: it cannot be opened.)"""
+    if facts.get("encryption") == "restricted":
+        return _finding("encryption", "amber", "restricted")
+    if facts.get("encryption") == "on":
+        return _finding("encryption", "info", "on")
+    return None
+
+
+def check_orientation(facts, expected=None, material=None):
+    """Upright on screen only because of a rotation flag that not every RIP applies. The measuring
+    already follows the flag (`raster.py` for EXIF, `identify.upright` for `/Rotate`, plan section
+    2.4); this says it out loud because a RIP may not."""
+    degrees = facts.get("page_rotate")
+    if degrees:
+        return _finding("orientation", "info", "pdf_rotate", degrees=degrees)
+    if facts.get("exif_orientation") in structure.EXIF_TURNED_ORIENTATIONS:
+        return _finding("orientation", "amber", "exif")
+    return None
+
+
+def check_annotations(facts, expected=None, material=None):
+    """Comments, stamps and form fields show in Acrobat; RIPs usually skip them."""
+    if not facts.get("annotations_found"):
+        return None
+    return _finding("annotations", "info", "found")
+
+
+def check_transparency(facts, expected=None, material=None):
+    """The file declares see-through effects: the usual suspect when a print differs from the screen
+    on an older RIP. Declared, not drawn — like overprint."""
+    if not facts.get("transparency"):
+        return None
+    return _finding("transparency", "info", "found")
+
+
+def check_pdf_version(facts, expected=None, material=None):
+    """PDF 2.0 is new enough that an older RIP may refuse it."""
+    version = facts.get("pdf_version")
+    if not version or int(version.split(".")[0]) < 2:
+        return None
+    return _finding("pdf_version", "info", "v2", version=version)
+
+
+def check_output_intent(facts, expected=None, material=None):
+    """Which print condition the designer prepared for — a fact with no failure, said so the operator
+    knows before a colour surprise."""
+    condition = facts.get("output_intent")
+    if not condition:
+        return None
+    return _finding("output_intent", "info", "declared", condition=condition)
+
+
+def check_bit_depth(facts, expected=None, material=None):
+    """16 bits per channel doubles the file for no gain in print."""
+    if not facts.get("sixteen_bit"):
+        return None
+    return _finding("bit_depth", "info", "sixteen")
+
+
+RULES = (check_page_size, check_declared_trim, check_page_boxes, check_template_guides_removed,
          check_artwork_reaches_bleed, check_safe_area, check_resolution,
-         check_office_origin, check_colour_mode, check_spot_inks, check_cut_path,
+         check_office_origin, check_colour_mode, check_spot_inks, check_special_inks,
+         check_palette, check_registration_colour, check_cut_path,
          check_cut_geometry, check_cut_margins,
          check_raster_flattened, check_fonts_converted, check_overprint, check_page_count,
-         check_text_height, check_split_required, check_named_size, check_filename)
+         check_text_height, check_split_required, check_named_size, check_filename,
+         check_extension, check_layers, check_encryption, check_orientation, check_annotations,
+         check_transparency, check_pdf_version, check_output_intent, check_bit_depth)
 
 # Every rule a shop can silence or re-grade, in the order the rules run, mapped to the message code
 # that best DESCRIBES it — the sentence a customer would get when the rule fires.
@@ -617,6 +779,7 @@ RULES = (check_page_size, check_declared_trim, check_template_guides_removed,
 RULE_LABELS = {
     "page_size": "check.page_size.wrong",
     "declared_trim": "check.declared_trim.wrong",
+    "page_boxes": "check.page_boxes.crop_differs",
     "template_guides": "check.template_guides.present",
     "bleed_coverage": "check.bleed_coverage.short",
     "safe_area": "check.safe_area.intrusion",
@@ -624,6 +787,9 @@ RULE_LABELS = {
     "office_origin": "check.office_origin.office",
     "colour_mode": "check.colour_mode.rgb",
     "spot_inks": "check.spot_inks.found",
+    "special_inks": "check.special_inks.found",
+    "palette": "check.palette.found",
+    "registration_colour": "check.registration_colour.found",
     "cut_path": "check.cut_path.missing",
     "cut_geometry": "check.cut_geometry.filled",
     "cut_margins": "check.cut_margins.bare",
@@ -635,16 +801,54 @@ RULE_LABELS = {
     "split": "check.split.required",
     "named_size": "check.named_size.differs",
     "filename": "check.filename.diacritics",
+    "extension": "check.extension.mismatch",
+    "layers": "check.layers.hidden",
+    "encryption": "check.encryption.restricted",
+    "orientation": "check.orientation.exif",
+    "annotations": "check.annotations.found",
+    "transparency": "check.transparency.found",
+    "pdf_version": "check.pdf_version.v2",
+    "output_intent": "check.output_intent.declared",
+    "bit_depth": "check.bit_depth.sixteen",
 }
 RULE_IDS = tuple(RULE_LABELS)
+
+# The heading each rule sits under in the admin panel. Kept in code beside the labels so a new rule
+# has to pick one (a test fails otherwise); the Polish headings themselves live in admin.html.
+#   size    measured at the finished size, so resolution and text height are here too
+#   colour  inks and colour modes
+#   file    what the PDF declares about itself (also fires on TIFF/JPG/PNG: raster_flat)
+#   name    what the file's NAME says
+RULE_GROUPS = {
+    "page_size": "size", "declared_trim": "size", "bleed_coverage": "size", "safe_area": "size",
+    "resolution": "size", "cut_path": "size", "cut_geometry": "size", "cut_margins": "size",
+    "text_height": "size", "split": "size", "page_boxes": "size",
+    "colour_mode": "colour", "spot_inks": "colour", "special_inks": "colour", "overprint": "colour",
+    "palette": "colour", "registration_colour": "colour",
+    "template_guides": "file", "office_origin": "file", "raster_flat": "file", "fonts": "file",
+    "page_count": "file",
+    "filename": "name", "named_size": "name", "extension": "name",
+    "layers": "file", "encryption": "file", "orientation": "file", "annotations": "file",
+    "pdf_version": "file", "bit_depth": "file", "transparency": "colour", "output_intent": "colour",
+}
+
+# Outcomes that only TELL — a die's size, "scaled 1:N", "could not measure" — and are never a
+# problem. An override at any scope can hide them ("off") but not re-grade them: raising the die
+# rule to red must not turn "Wykrojnik 50×50 mm" red. Decided 2026-11-19.
+NEUTRAL_CODES = frozenset({
+    "check.page_size.scaled", "check.cut_geometry.ok", "check.page_count.cut_work",
+    "check.bleed_coverage.unmeasured", "check.safe_area.unmeasured",
+    "check.resolution.unmeasured", "check.cut_margins.unmeasured",
+})
 
 
 def run(facts, expected, material=None, levels=None, wording=None):
     """Every rule that applies, worst first, with the shop's severities and wording applied.
 
-    `levels` is `{rule_id: "off"|"info"|"amber"|"red"}` — the shop's judgement, which replaces the
-    rule's own for anything that is not a pass. A pass is never re-graded: a shop asking for "fonts:
-    red" wants a file WITH fonts flagged red, not a clean file called broken.
+    `levels` is `{rule_id: "off"|"info"|"amber"|"red"}` — the shop's judgement, laid over by the
+    material's own (`materials.effective_levels`), which replaces the rule's own for anything that is
+    not a pass. A pass is never re-graded: a shop asking for "fonts: red" wants a file WITH fonts
+    flagged red, not a clean file called broken. Neither is a neutral info line (`NEUTRAL_CODES`).
     """
     levels = levels or {}
     findings = []
@@ -659,7 +863,7 @@ def run(facts, expected, material=None, levels=None, wording=None):
         override = levels.get(finding["id"])
         if override == "off":
             continue
-        if override and finding["level"] != "green":
+        if override and finding["level"] != "green" and finding["code"] not in NEUTRAL_CODES:
             finding["level"] = override
         findings.append(_worded(finding, wording))
     return sorted(findings, key=lambda f: LEVEL_ORDER.get(f["level"], 2))
@@ -670,6 +874,8 @@ def _worded(finding, wording):
     finding["title"] = messages.render(finding["code"], finding["values"], wording)
     finding["detail"] = messages.render_optional(f"{finding['code']}.detail",
                                                  finding["values"], wording) or ""
+    finding["fix"] = messages.render_optional(f"{finding['code']}.fix",
+                                              finding["values"], wording) or ""
     return finding
 
 

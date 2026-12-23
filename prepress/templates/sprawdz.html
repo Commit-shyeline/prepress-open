@@ -9,9 +9,117 @@
 {% include "_session.html" %}
 <style>
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--canvas); color: var(--ink);
-       font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
-header b { font-size: 16px; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 15px/1.5 var(--font);
+       -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ── The start page: a dark hero with the drop tray, then what the check does. Once a file is in,
+      the hero folds to the tray alone (body.has-files) and the three columns below take over. ── */
+.start-hero { background: linear-gradient(180deg, #0d0f14, #1a1d25); color: var(--band-ink);
+              border-bottom: 1px solid var(--band-edge); }
+.start-hero :focus-visible { outline-color: var(--band-focus); }
+.start-hero .hero-in { max-width: 1280px; margin: 0 auto; padding: 28px 24px 24px; display: flex;
+                       flex-direction: column; align-items: center; text-align: center; }
+.start-hero h1 { margin: 0; font-size: clamp(2.25rem, 4vw, 3.5rem); line-height: 1.05; font-weight: 700;
+                 letter-spacing: -.03em; text-wrap: balance; }
+.start-hero .lead { margin: 12px 0 0; font-size: clamp(1rem, 1.4vw, 1.1875rem); max-width: 44ch;
+                    color: var(--band-muted); text-wrap: pretty; }
+/* The tray: dark glass with a dashed drop edge, a two-ring bezel and a shadow thrown downwards. */
+.drop { margin-top: 24px; width: min(100%, 640px); padding: 20px 32px 16px;
+        border: 2px dashed rgba(91,207,112,.62); border-radius: var(--radius-tray);
+        background-color: rgba(255,255,255,.05);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 0 0 8px rgba(255,255,255,.03),
+                    0 0 0 9px rgba(255,255,255,.08), 0 2px 4px rgba(4,6,10,.4),
+                    0 24px 48px -16px rgba(4,6,10,.6), 0 56px 96px -40px rgba(12,48,24,.6);
+        -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+        display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.drop.is-over { background-color: rgba(91,207,112,.14); border-color: var(--brand); border-style: solid; }
+.drop-icon { width: 28px; height: 28px; color: var(--band-link); }
+.drop-hint { margin: 0; color: var(--band-muted); font-size: .875rem; }
+.drop input[type="file"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.drop .msg { margin: 0; }
+.btn-green { display: inline-flex; align-items: center; justify-content: center; min-height: 52px;
+             padding: 8px 24px; border-radius: var(--radius-control); border: 1px solid transparent;
+             background: var(--brand); color: var(--on-brand); font: 700 1rem/1.2 var(--font);
+             text-align: center; cursor: pointer; }
+@media (hover: hover) { .btn-green:hover { background: var(--brand-hover); } }
+.btn-green:active { background: var(--brand-hover); }
+.hero-figure { margin: 20px 0 0; width: 100%; display: flex; justify-content: center; }
+/* The shop's picture stands on a floor: a contact shadow at the feet and a pool of light behind. */
+.hero-art { position: relative; isolation: isolate; width: min(100%, 1120px); }
+.hero-art::before { content: ""; position: absolute; left: 4%; right: 2%; bottom: -6%; height: 24%; z-index: 0;
+                    background: radial-gradient(ellipse at center, rgba(4,6,10,.7), transparent 70%); }
+.hero-art::after { content: ""; position: absolute; left: 0; right: 0; bottom: -16%; height: 64%; z-index: -1;
+                   pointer-events: none;
+                   background: radial-gradient(ellipse 50% 50% at 50% 64%, rgba(226,232,236,.08), transparent); }
+.hero-art img { position: relative; display: block; width: 100%; height: auto; }
+.hero-sides { display: none; }
+@media (min-width: 760px) {
+    /* The whole picture takes what the screen height leaves under the tray, so the column and the
+       picture show at once from 1280 × 800 up. 440px = the bar plus everything above the picture. */
+    .start-hero { --hero-room: max(180px, calc(100svh - 440px)); }
+    .start-hero .lead { max-width: 64ch; }
+    .hero-art { width: min(100%, 1120px, calc(var(--hero-room) * 1139 / 337)); }
+}
+@media (min-width: 1100px) {
+    /* Two pictures configured: the product groups stand in the background at the page's own width,
+       one floor line, parted in the middle by the width of the green button; their inner ends pass
+       behind the tray. Under 1100 px the tray would cover most of both, so the whole picture shows. */
+    body[data-hero="background"] .start-hero .hero-in { position: relative; isolation: isolate; padding-bottom: 192px; }
+    body[data-hero="background"] .hero-figure { display: none; }
+    body[data-hero="background"] .hero-sides { display: flex; justify-content: center; align-items: flex-end;
+        --hero-gap: 292px; gap: var(--hero-gap);
+        position: absolute; z-index: -1; left: 24px; right: 24px; bottom: 24px; pointer-events: none; }
+    .hero-sides img { display: block; height: auto; }
+    /* The left group steps out up to 96 px past the page width, as far as the window's margin allows. */
+    .hero-side-left { width: min(683px, calc((100% - var(--hero-gap)) * 683 / 1127));
+        transform: translateX(calc(-1 * clamp(0px, (100vw - 1280px) / 2 + 16px, 96px))); }
+    .hero-side-right { width: min(444px, calc((100% - var(--hero-gap)) * 444 / 1127)); }
+    /* See-through enough that the gate behind the tray stays readable. */
+    body[data-hero="background"] .drop { background-color: rgba(13,15,20,.62);
+        -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+}
+@media (max-width: 759px) {
+    .start-hero .hero-in { padding: 24px 16px 32px; }
+    .drop { margin-top: 20px; padding: 16px 12px; }
+    .drop .btn-green { width: 100%; }
+}
+/* A file is in: the hero keeps only the tray, as the way to add another. */
+body.has-files .start-hero h1, body.has-files .start-hero .lead, body.has-files .hero-figure,
+body.has-files .hero-sides, body.has-files .start-only { display: none; }
+body.has-files[data-hero] .start-hero .hero-in { padding: 16px 16px 24px; }
+body.has-files .drop { margin-top: 8px; }
+body:not(.has-files) main { display: none; }
+
+.chips { list-style: none; max-width: 1280px; margin: 0 auto; padding: 24px 24px 0; display: flex;
+         flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; }
+.chips li { padding: 4px 16px; line-height: 1.75; border-radius: 999px; background: var(--surface);
+            color: var(--ink); font-size: .875rem; font-weight: 600; border: 1px solid var(--line);
+            white-space: nowrap; }
+.chips a { color: var(--accent-text); text-underline-offset: 4px; }
+.start-notes { max-width: 720px; margin: 16px auto 0; padding: 0 24px; text-align: center;
+               font-size: .875rem; color: var(--muted); }
+.start-notes a { color: var(--accent-text); text-underline-offset: 4px; }
+.start-notes details { margin-top: 8px; }
+.start-notes summary { cursor: pointer; }
+.section { max-width: 1280px; margin: 0 auto; padding: 64px 24px; display: grid;
+           grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 16px 48px; align-items: start; }
+.section.steps { padding-top: 80px; }
+.section h2 { margin: 0; font-size: clamp(2rem, 3.6vw, 3.25rem); line-height: 1.1; letter-spacing: -.02em;
+              font-weight: 700; text-transform: none; color: var(--ink); }
+.row-list { list-style: none; padding: 0; margin: 0; }
+.row-list li { padding: 24px 0; border-top: 1px solid var(--line); }
+.row-list.numbered li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 16px; }
+.step-no { grid-row: span 2; font-size: 1.75rem; line-height: 1; color: var(--muted);
+           font-variant-numeric: tabular-nums; }
+.row-list h3 { margin: 0; font-size: 1.25rem; line-height: 1.2; font-weight: 600; }
+.row-list p { margin: 4px 0 0; font-size: 1rem; color: var(--muted); max-width: 60ch; }
+.row-list a { color: var(--accent-text); font-weight: 600; text-underline-offset: 4px; }
+@media (max-width: 759px) {
+    .section { grid-template-columns: minmax(0, 1fr); padding: 48px 16px; }
+    .chips, .start-notes { padding-inline: 16px; }
+}
 /* Three columns: the files, the picture with its buttons, the verdict. Read left to right, the
    way a grafik reads a job: what came in, what it looks like, what is wrong with it. */
 main { max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 18px;
@@ -19,42 +127,66 @@ main { max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 18p
        align-items: start; }
 @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
                              #colFiles { grid-column: 1 / -1; } }
-@media (max-width: 720px) { main { grid-template-columns: 1fr; } }
-#colPicture, #colReport { display: grid; gap: 18px; align-content: start; }
+/* minmax(0, …) on every single-column grid here: a bare 1fr or an implicit column grows to its
+   widest child (a select with a long option), and on a phone the cards then run off the screen. */
+@media (max-width: 720px) { main { grid-template-columns: minmax(0, 1fr); } }
+#colPicture, #colReport { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
         padding: 16px; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
      margin: 0 0 12px; }
 .note { font-size: 12.5px; color: var(--muted); }
-/* The dropzone is the page's first citizen: its border IS the affordance, visible before any drag. */
-.dropzone { display: block; border: 2px dashed var(--line); border-radius: 12px;
-            padding: 26px 16px; text-align: center; cursor: pointer;
-            transition: border-color .12s, background-color .12s; }
-/* A label is inline by default, and an INLINE border follows the line boxes — the moment the
-   hint text wrapped, the dashed outline broke into steps. block restores the rectangle. */
 .page-nav { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
 .page-nav .pick.now { border-color: var(--accent-mid); background: var(--accent-soft);
                       cursor: default; }
-.dropzone.is-over { border-color: var(--accent-mid); background: var(--accent-soft); }
-.dropzone b { display: block; font-size: 16px; margin-bottom: 4px; }
-.dropzone input { display: none; }
 .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line);
         border-top-color: var(--accent-mid); border-radius: 50%;
         animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-/* The verdict list: one row per finding, the level as a dot, the words from the shop's wording. */
-.summary { font-weight: 800; font-size: 16px; margin: 0 0 10px; }
-.chk { display: grid; grid-template-columns: 14px 1fr; gap: 10px; padding: 9px 2px;
-       border-bottom: 1px solid var(--line); }
-.chk:last-child { border-bottom: 0; }
-.chk .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; }
-.chk.green .dot { background: var(--accent-mid); }
-.chk.amber .dot { background: #c77700; }
-.chk.red .dot { background: #d21f3c; }
-.chk.info .dot { background: var(--muted); }
-.chk .t { font-weight: 700; font-size: 14px; }
-.chk .d { font-size: 13px; color: var(--muted); }
+/* The verdict: one large line in words, its icon repeating the level by shape, then the counts and
+   the next step. Below it the findings by severity, each with how to fix it; what passed folds away. */
+.verdict { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start;
+           margin: 0 0 16px; }
+.verdict-title { margin: 0; font-size: 1.75rem; line-height: 1.1; letter-spacing: -.02em; font-weight: 700; }
+.verdict-icon svg { width: 28px; height: 28px; display: block; margin-top: 2px; }
+.verdict[data-level="amber"] :is(.verdict-title, .verdict-icon) { color: var(--amber); }
+.verdict[data-level="green"] :is(.verdict-title, .verdict-icon) { color: var(--accent); }
+.verdict[data-level="red"] :is(.verdict-title, .verdict-icon) { color: var(--alert); }
+.tally { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px;
+         font-size: 14px; font-variant-numeric: tabular-nums; }
+.tally li { display: inline-flex; align-items: center; gap: 6px; }
+.tally svg, .sev-title svg, .finding-ok svg { width: 18px; height: 18px; flex: none; }
+.tally b { font-weight: 700; }
+.tally [data-level="red"] svg, .sev-group[data-level="red"] .sev-title { color: var(--alert); }
+.tally [data-level="amber"] svg, .sev-group[data-level="amber"] .sev-title { color: var(--amber); }
+.tally [data-level="info"] svg, .sev-group[data-level="info"] .sev-title { color: var(--muted); }
+.tally [data-level="green"] svg, .finding-ok svg, .ok-fold summary { color: var(--accent); }
+.tally [data-zero] { color: var(--muted); }
+.verdict-next { margin: 8px 0 0; font-size: 15px; max-width: 60ch; text-wrap: pretty; }
+.summary { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+.findings { list-style: none; padding: 0; margin: 0; }
+.sev-group + .sev-group, .sev-group + .ok-fold { margin-top: 16px; }
+.sev-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin: 0 0 4px; }
+.sev-title span { font-weight: 400; font-variant-numeric: tabular-nums; }
+.finding { padding: 12px 0; border-top: 1px solid var(--line); }
+.finding-title { font-weight: 600; font-size: 14px; }
+.finding-detail { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.finding-fix { margin-top: 6px; font-size: 13px; }
+.finding-ok { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; font-size: 14px; }
+.ok-fold { border-top: 1px solid var(--line); }
+.ok-fold summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+/* The two result actions stay at the bottom edge while the report scrolls. */
+.action-bar { position: sticky; bottom: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center;
+              justify-content: center; gap: 8px 16px; padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
+              background: var(--canvas); border-top: 1px solid var(--line); }
+.action-bar .btn-green, .action-bar .pick { min-height: 44px; display: inline-flex; align-items: center;
+              justify-content: center; text-decoration: none; padding: 8px 20px; font-size: 15px; }
+.action-bar[hidden], .action-bar [hidden], .verdict[hidden] { display: none; }
+@media (max-width: 720px) {
+    .action-bar { padding-inline: 16px; align-items: stretch; }
+    .action-bar .btn-green, .action-bar .pick { flex: 1 1 0; min-width: 0; padding-inline: 8px; font-size: 14px; }
+}
 .unrec { border-left: 3px solid #c77700; padding: 10px 14px; background: var(--accent-soft);
          border-radius: 0 8px 8px 0; font-size: 14px; }
 /* The model frame keeps the flag inspectable next to the verdict. */
@@ -84,61 +216,181 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: v
 .tile .dot.red { background: #d21f3c; }
 .tile .dot.wait { background: var(--line); animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
-.settings { display: grid; gap: 10px; }
-.settings label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+/* A multi-page file's pages: tiles whose words wrap instead of truncating, full width on a phone. */
+.page-row { white-space: normal; text-align: left; }
+.batch-line { font-weight: 700; font-size: 13.5px; margin: 12px 0 6px; }
+@media (max-width: 720px) { .page-row { flex: 1 1 100%; } }
+.settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.settings label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .settings select, .settings input { font-weight: 600; color: var(--ink); }
 .settings .size-row { display: flex; gap: 6px; align-items: center; color: var(--ink); }
 .settings .size-row input { width: 7em; }
+/* The tunnel picker (finishing-fields.js), one more row of the grid; the selects wrap at 375 px. */
+#tunnelBox { display: contents; }
+fieldset.tunnel { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 10px 8px;
+                  min-width: 0; }
+fieldset.tunnel legend { font-size: 12.5px; color: var(--muted); font-weight: 600; padding: 0 4px; }
+.tunnel-sides { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.tunnel-sides label { flex: 1 1 140px; }
+.tunnel-cut { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; }
 .link-btn { background: none; border: 0; padding: 0; margin-top: 8px; color: var(--muted);
             font: inherit; font-size: 12.5px; text-decoration: underline; cursor: pointer; }
 /* The overlay: the page as a picture with the boxes the verdict was judged on drawn over it. */
 #overlay { display: block; max-width: 100%; height: auto; border: 1px solid var(--line);
            border-radius: 8px; background: #fff; }
+/* The preview is a button: the page is drawn up to 2800 px wide and shown in a column a tenth of
+   that on a phone, so a tap opens it full screen with its own zoom (Shyeline 2026-11-21). */
+.zoom-open { position: relative; display: block; width: 100%; padding: 0; border: 0; background: none;
+             cursor: zoom-in; font: inherit; }
+.zoom-chip { position: absolute; right: 8px; bottom: 8px; padding: 6px 12px; border-radius: 999px;
+             background: rgb(20 22 30 / .82); color: #fff; font-size: 13px; font-weight: 700; }
+.zoom-view { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0;
+             border: 0; background: var(--canvas); color: var(--ink); }
+.zoom-view[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.zoom-bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px;
+            border-bottom: 1px solid var(--line); background: var(--surface); }
+.zoom-bar h2 { margin: 0 auto 0 0; }
+.zoom-bar .pick { min-width: 44px; min-height: 44px; font-size: 18px; }
+.zoom-bar .pick:disabled { opacity: .4; cursor: default; }
+.zoom-scroll { overflow: auto; overscroll-behavior: contain; display: grid; }
+.zoom-scroll img { display: block; margin: auto; max-width: none; background: #fff; }
+/* Phone: controls a thumb can hit, and 16 px in every field, because iOS Safari zooms the whole
+   page into any field with smaller type and leaves it zoomed. */
+@media (max-width: 720px) {
+    main .pick, main .tile { min-height: 44px; }
+    main select.pick, main input.pick, #sharedPath { font-size: 16px; }
+    .link-btn { min-height: 44px; margin-top: 0; }
+}
 .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .acts .pick { text-decoration: none; display: inline-block; }
 .acts .main { background: var(--accent-mid); color: #fff; border-color: var(--accent-mid); }
+/* The login prompt: shown when a file arrives without a session, never on page load. */
+.login-prompt { border: 1px solid var(--line); border-radius: 14px; padding: 24px; color: var(--ink);
+                background: var(--surface); width: min(440px, calc(100vw - 32px)); }
+.login-prompt::backdrop { background: rgb(20 22 30 / .55); }
+.login-prompt h2 { margin: 0 0 8px; font-size: 1.25rem; line-height: 1.2; }
+.login-prompt p { margin: 0 0 8px; }
+.login-prompt .count { font-weight: 700; font-variant-numeric: tabular-nums; }
+.login-prompt .acts { margin-top: 18px; align-items: center; }
+.login-prompt .quiet { background: none; border: 0; padding: 12px; color: var(--muted);
+                       font: inherit; cursor: pointer; text-decoration: underline; }
 </style>
 </head>
-<body>
-{% with page_title = 'Sprawdź plik do druku',
-        page_sub = 'Rozpoznamy szablon i pokażemy plik na gotowym produkcie',
-        extra_actions = '<a href="' ~ base ~ '/">← szablony</a>' %}
-{% include "_brand_header.html" %}{% endwith %}
+{# Two pictures configured = the product groups in the hero's background on a wide screen; otherwise
+   the one whole picture (or none) under the tray. #}
+<body data-hero="{{ 'background' if hero.left and hero.right else 'fitted' }}">
+{% include "_brand_header.html" %}
+
+<dialog class="login-prompt" id="loginPrompt" aria-labelledby="loginPromptTitle">
+    <h2 id="loginPromptTitle">Musisz się zalogować, żeby sprawdzać pliki</h2>
+    <p>Twoje pliki poczekają. Po zalogowaniu sprawdzimy je od razu.</p>
+    <p>Przenosimy Cię do logowania za <span class="count" id="loginCount">5</span> s.</p>
+    <div class="acts">
+        <button type="button" class="btn-green" id="loginNow">Zaloguj się</button>
+        <button type="button" class="quiet" id="loginCancel">Anuluj</button>
+    </div>
+</dialog>
+
+<dialog class="zoom-view" id="zoomView" aria-labelledby="zoomTitle">
+    <div class="zoom-bar">
+        <h2 id="zoomTitle">Podgląd z ramkami</h2>
+        <button type="button" class="pick" id="zoomOut" aria-label="Pomniejsz">−</button>
+        <button type="button" class="pick" id="zoomIn" aria-label="Powiększ">+</button>
+        <button type="button" class="pick" id="zoomClose" aria-label="Zamknij podgląd">×</button>
+    </div>
+    <div class="zoom-scroll" id="zoomScroll"><img id="zoomImage" alt="Twój plik z ramkami spadu, cięcia i obszaru bezpiecznego"></div>
+</dialog>
+
+<section class="start-hero dark-island" aria-labelledby="heroTitle">
+    <div class="hero-in">
+        <h1 id="heroTitle">Sprawdź plik, zanim trafi do druku</h1>
+        <p class="lead">Sprawdzimy spady, linię cięcia, rozdzielczość i&nbsp;kolory. Powiemy, co poprawić.</p>
+        <div class="drop" id="drop">
+            <svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            <button type="button" class="btn-green" id="pickFile">Wybierz plik do sprawdzenia</button>
+            <p class="drop-hint">albo przeciągnij tu PDF, TIFF, JPG lub PNG. Kilka plików naraz też.</p>
+            <input id="file" type="file" multiple tabindex="-1" aria-hidden="true"
+                   accept=".pdf,.tif,.tiff,.jpg,.jpeg,.png,application/pdf,image/tiff,image/jpeg,image/png">
+            <p id="msg" class="msg" role="status" hidden></p>
+        </div>
+        {% if hero.whole or hero.left %}
+        <figure class="hero-figure">
+            <div class="hero-art"><img src="{{ hero.whole or hero.left }}" alt="Produkty z nadrukiem"
+                 fetchpriority="high" decoding="async" onerror="this.closest('figure').remove()"></div>
+        </figure>
+        {% endif %}
+        {% if hero.left and hero.right %}
+        <div class="hero-sides" aria-hidden="true">
+            <img class="hero-side-left" src="{{ hero.left }}" width="683" height="329" alt=""
+                 decoding="async" onerror="document.body.dataset.hero = 'fitted';">
+            <img class="hero-side-right" src="{{ hero.right }}" width="444" height="337" alt=""
+                 decoding="async" onerror="document.body.dataset.hero = 'fitted';">
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+<ul class="chips start-only" aria-label="Co dostajesz">
+    <li>Wynik w kilkanaście sekund</li>
+    <li>Raport PDF</li>
+    <li>{% if not gated %}<a href="{{ base }}/produkt3d">Zobacz swój projekt w 3D</a>{% else %}Podgląd flagi w 3D{% endif %}</li>
+</ul>
+<div class="start-notes">
+    {% if guide_url %}
+    <p style="margin:0">Pierwszy raz? <a href="{{ guide_url }}" target="_blank"
+        rel="noopener">Jak przygotować plik do druku (PDF)</a></p>
+    {% endif %}
+    {% if path_hint %}
+    <details id="pathBox">
+        <summary><b>Plik większy niż {{ upload_limit_mb }} MB?</b>
+            Wgraj go na nasz serwer FTP i wklej tu ścieżkę.</summary>
+        <p style="margin:8px 0">{{ path_hint }}{% if guide_url %} (<a href="{{ guide_url }}"
+            target="_blank" rel="noopener">instrukcja PDF</a>){% endif %}. Po wgraniu wpisz ścieżkę tak,
+            jak widzisz ją w programie FTP, np. <code>MojaFirma/baner.pdf</code>.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="sharedPath" class="pick" type="text" spellcheck="false"
+                   style="flex:1 1 220px;min-width:0" placeholder="MojaFirma/baner.pdf">
+            <button type="button" class="pick" id="sharedBtn">Sprawdź ten plik</button>
+        </div>
+    </details>
+    {% endif %}
+</div>
+
+<section class="section steps start-only" id="jak-to-dziala" aria-labelledby="stepsTitle">
+    <h2 id="stepsTitle">Jak to działa</h2>
+    <ol class="row-list numbered">
+        <li><span class="step-no" aria-hidden="true">1</span>
+            <h3>Wgraj plik</h3>
+            <p>PDF, TIFF, JPG lub PNG. Projekt na naszym szablonie rozpoznamy po stemplu.
+               Flaga dwustronna? Nazwij pliki przód i tył, a ocenimy je razem.</p></li>
+        <li><span class="step-no" aria-hidden="true">2</span>
+            <h3>Sprawdzamy</h3>
+            <p>Spady, linię cięcia, obszar bezpieczny, rozdzielczość, kolory i fonty zamienione na krzywe.</p></li>
+        <li><span class="step-no" aria-hidden="true">3</span>
+            <h3>Pobierz raport</h3>
+            <p>Raport PDF dołącz do zamówienia albo od razu wyślij nam pliki.</p></li>
+    </ol>
+</section>
+
+<section class="section start-only" id="dla-drukarni" aria-labelledby="printersTitle">
+    <h2 id="printersTitle">Dla drukarni</h2>
+    <ul class="row-list">
+        <li><h3>Wolne oprogramowanie</h3>
+            <p>Pliki sprawdza prepress-open, otwarty kod na licencji AGPL-3.0.</p></li>
+        <li><h3>U Ciebie w drukarni</h3>
+            <p>Postaw ją na własnym serwerze, z własnymi materiałami, szablonami i treścią uwag.</p></li>
+        <li><h3>Kod źródłowy</h3>
+            <p><a href="https://github.com/Commit-shyeline/prepress-open" rel="noopener">prepress-open na GitHubie</a></p></li>
+    </ul>
+</section>
 
 <main>
     <div id="colFiles">
         <div class="card">
             <h2>Twój plik</h2>
-            <label class="dropzone" id="drop" for="file">
-                <b>Przeciągnij tu pliki PDF, TIFF, JPG lub PNG</b>
-                <span class="note">albo kliknij i wybierz — kilka naraz, każdy sprawdzimy osobno.
-                    Najlepiej projekt na naszym szablonie. Flaga dwustronna? Nazwij pliki
-                    przód i tył, a ocenimy je razem.</span>
-                <input id="file" type="file" multiple
-                       accept=".pdf,.tif,.tiff,.jpg,.jpeg,.png,application/pdf,image/tiff,image/jpeg,image/png">
-            </label>
-            {# Outside the label: a link inside it would also open the file picker. #}
-            {% if guide_url %}
-            <p class="note" style="margin:8px 0 0">Pierwszy raz? <a href="{{ guide_url }}" target="_blank"
-                rel="noopener">Jak przygotować plik do druku (PDF)</a></p>
-            {% endif %}
-            {% if path_hint %}
-            <details id="pathBox" style="margin-top:12px">
-                <summary class="note" style="cursor:pointer"><b>Plik większy niż {{ upload_limit_mb }} MB?</b>
-                    Wgraj go na nasz serwer FTP i wklej tu ścieżkę.</summary>
-                <p class="note" style="margin:8px 0">{{ path_hint }}{% if guide_url %} (<a href="{{ guide_url }}"
-                    target="_blank" rel="noopener">instrukcja PDF</a>){% endif %}. Po wgraniu wpisz ścieżkę tak,
-                    jak widzisz ją w programie FTP, np. <code>MojaFirma/baner.pdf</code>.</p>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                    <input id="sharedPath" class="pick" type="text" spellcheck="false"
-                           style="flex:1 1 220px;min-width:0" placeholder="MojaFirma/baner.pdf">
-                    <button type="button" class="pick" id="sharedBtn">Sprawdź ten plik</button>
-                </div>
-            </details>
-            {% endif %}
-            <p id="msg" class="msg" hidden></p>
             <div id="tiles" class="tiles" hidden></div>
             <button type="button" id="clearAll" class="link-btn" hidden>Usuń wszystkie pliki</button>
+            <p id="batchLine" class="batch-line" aria-live="polite" hidden></p>
             <div id="pageNav" class="page-nav" hidden></div>
             <div id="pickTpl" hidden style="margin-top:12px">
                 <p class="note" style="margin:0 0 8px"><b>Ten plik nie ma naszego stempla</b> —
@@ -153,14 +405,17 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: v
     <div id="modelWrap" hidden>
         <iframe id="modelFrame" title="Podgląd 3D twojego pliku na fladze"></iframe>
         <p class="note" style="margin-top:6px">Czerwone i bursztynowe ramki na fladze to miejsca
-            z wyniku kontroli To ta sama geometria, którą mierzy raport.</p>
+            z wyniku kontroli. To ta sama geometria, którą mierzy raport.</p>
         <div class="acts" style="margin-top:8px">
             <button type="button" class="pick" id="glbBtn" hidden>Pobierz model 3D (.glb)</button>
         </div>
     </div>
         <div class="card" id="overlayCard" hidden>
             <h2>Podgląd z ramkami</h2>
-            <canvas id="overlay"></canvas>
+            <button type="button" class="zoom-open" id="overlayZoom" aria-label="Powiększ podgląd">
+                <canvas id="overlay"></canvas>
+                <span class="zoom-chip" aria-hidden="true">Powiększ</span>
+            </button>
             <p class="note" id="overlayLegend" style="margin:8px 0 0"></p>
         </div>
         <div class="card" id="freeSize" hidden>
@@ -172,32 +427,39 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: v
                     <input id="freeW" class="pick" type="number" min="1" step="1" inputmode="numeric"
                            placeholder="szer."> × <input id="freeH" class="pick" type="number" min="1"
                            step="1" inputmode="numeric" placeholder="wys."> mm</span></label>
+                <div id="tunnelBox"></div>
                 <label id="cutRow" hidden>Linia cięcia <select id="cutSel" class="pick"></select></label>
             </div>
             <div id="sizeHints" class="note" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;
                  align-items:center" hidden></div>
             <div class="acts"><button type="button" class="pick main" id="freeBtn">Sprawdź</button></div>
         </div>
-        <div class="card" id="actionsCard" hidden>
-            <div id="actions" class="acts" style="margin-top:0">
-                <button type="button" class="pick" id="reportBtn">Pobierz raport PDF</button>
-                <a class="pick main" id="mailBtn" hidden>Wyślij pliki do nas</a>
-            </div>
-            <p class="note" id="actionsNote" style="margin:10px 0 0">Raport PDF załącz do wiadomości razem
-                z plikiem — pomoże nam szybciej przygotować zamówienie.</p>
-        </div>
     </div>
     <div id="colReport">
         <div class="card" id="reportCard" hidden>
             <h2>Wynik kontroli</h2>
+            <div class="verdict" id="verdict" role="status" hidden>
+                <span class="verdict-icon" id="verdictIcon"></span>
+                <div>
+                    <p class="verdict-title" id="verdictTitle"></p>
+                    <ul class="tally" id="verdictTally"></ul>
+                    <p class="verdict-next" id="verdictNext"></p>
+                </div>
+            </div>
             <p class="summary" id="summary"></p>
             <div id="checks"></div>
         </div>
     </div>
 </main>
+<section class="action-bar" id="actionsCard" aria-label="Raport i wysyłka" hidden>
+    <a class="btn-green" id="mailBtn" hidden>Wyślij pliki do nas</a>
+    <button type="button" class="pick" id="reportBtn">Pobierz raport PDF</button>
+</section>
 
 <script src="{{ asset('last-artwork.js') }}"></script>
 <script src="{{ asset('model-download.js') }}"></script>
+<script src="{{ asset('batch-pages.js') }}"></script>
+<script src="{{ asset('finishing-fields.js') }}"></script>
 <script>
 /* The whole check loop, client side: files → /api/check → one verdict per file, and the SAME 3D
    scene the template preview uses for a flag, wearing the customer's own raster (handed over by
@@ -236,6 +498,9 @@ zone.addEventListener('drop', (e) => {
     takeFiles([...(e.dataTransfer.files || [])]);
 });
 el('file').addEventListener('change', () => { takeFiles([...el('file').files]); el('file').value = ''; });
+el('pickFile').addEventListener('click', () => el('file').click());
+// The bar's call to action is a link to this page; here it opens the picker instead of reloading.
+el('barCta').addEventListener('click', (e) => { e.preventDefault(); el('file').click(); });
 
 const BASE = {{ base|tojson }};
 const ORDER_EMAIL = {{ order_email|tojson }};
@@ -248,13 +513,15 @@ window.PREPRESS_TOUR = [
     { element: '#tiles', popover: { title: 'Twoje pliki', description: 'Jedna kafelka na plik. Kropka pokazuje najgorszą uwagę; kliknij, żeby zobaczyć ten plik.' } },
     { element: '#freeSize', popover: { title: 'Materiał i rozmiar', description: 'Dla pliku spoza naszego szablonu podaj materiał i rozmiar gotowy. Jeśli plik ma kolory dodatkowe, wskaż też, który z nich jest linią cięcia.' } },
     { element: '#overlayCard', popover: { title: 'Podgląd z ramkami', description: 'Szara ramka to spad, różowa linia cięcia, zielona obszar bezpieczny. Rozjaśniony pas wokół to strefa bez napisów i logo; czerwone i bursztynowe pola to miejsca z uwag.' } },
-    { element: '#reportCard', popover: { title: 'Wynik kontroli', description: 'Każda uwaga mówi, co jest nie tak i co zrobić. Zielone punkty to rzeczy w porządku.' } },
+    { element: '#reportCard', popover: { title: 'Wynik kontroli', description: 'Każda uwaga mówi, co jest nie tak i jak to poprawić. Rzeczy w porządku są zwinięte na końcu listy.' } },
     { element: '#actionsCard', popover: { title: 'Raport i wysyłka', description: 'Pobierz raport PDF i załącz go do wiadomości — przycisk „Wyślij pliki do nas” otwiera gotowy e-mail.' } },
 ];
 
 /* ── Entries ───────────────────────────────────────────────────────────────────
    { front: File|{name,path,size}, back: File|null, tokens: {front, back},
      args: {template, page, free}  — what the last check was asked with,
+     pageArgs: [{template, free, cut}] — per page: a pick on one page is not the others',
+     pages: [answer], pageCount, combined, batch: {running, error} — a multi-page file, page by page,
      view: {state: 'checking'|'error'|'candidates'|'free'|'report', front, back, message} } */
 let ENTRIES = [];
 let CURRENT = null;
@@ -269,6 +536,7 @@ function takeFiles(files) {
     const tooBig = accepted.find((f) => f.size > UPLOAD_LIMIT_MB * 1024 * 1024);
     if (tooBig) return message(tooBigMessage(tooBig.name, tooBig.size), true);
     message('');
+    if (GATED && !authHeaders().Authorization) return askToLogIn(accepted);
     /* Exactly two files whose names say przód/tył (or _a/_b) are ONE double-sided flag, judged by
        the same template — the measured convention of the real order folders. Anything else is a
        list of separate jobs. */
@@ -290,7 +558,8 @@ function takeFiles(files) {
 
 function newEntry(front, back) {
     return { id: nextId++, front, back, tokens: { front: null, back: null },
-             args: { template: null, page: 0, free: null }, view: null };
+             args: { template: null, page: 0, free: null }, pageArgs: [], pages: [], pageCount: 1,
+             combined: null, batch: null, view: null };
 }
 
 async function runQueue(entries) {
@@ -298,6 +567,47 @@ async function runQueue(entries) {
         if (!ENTRIES.includes(entry)) continue;         // cleared while waiting its turn
         await check(entry, null, 0, null);
     }
+    // Then the other pages of every multi-page PDF, once each file's first page is on screen.
+    for (const entry of entries) {
+        if (ENTRIES.includes(entry) && batchable(entry)) await runBatch(entry);
+    }
+}
+
+/* A pair (przód/tył) stays page by page on request, and a raster has no pages to batch. */
+function batchable(entry) {
+    const first = entry.pages[0];
+    return !entry.back && !!first && (first.kind || 'pdf') === 'pdf' && entry.pageCount > 1;
+}
+
+/* Pages 2…n through `pages=all`, continuing from `next_page` until the server says done. A held
+   upload that expired is uploaded again by checkOne under a new token — which holds none of the
+   earlier pages, so the batch starts over from page 1. */
+async function runBatch(entry) {
+    entry.batch = { running: true, error: null };
+    let next = 1, restarted = false;
+    try {
+        while (next != null && ENTRIES.includes(entry)) {
+            const tokenBefore = entry.tokens.front;
+            const data = await checkOne(entry, entry.front, null, null, next, null, 'front', null, true);
+            if (data.error) { entry.batch.error = data.error; break; }
+            if (entry.tokens.front !== tokenBefore && !restarted) { restarted = true; next = 0; continue; }
+            (data.pages || []).forEach((page) => notePage(entry, page.page, page));
+            entry.combined = data.combined || entry.combined;
+            next = data.next_page;
+            refreshPages(entry);
+        }
+    } catch (e) {
+        entry.batch.error = 'Nie udało się sprawdzić wszystkich stron: ' + e.message;
+    }
+    entry.batch.running = false;
+    refreshPages(entry);
+}
+
+/* What one page's answer leaves on the entry, from a batch or a single check. */
+function notePage(entry, page, data) {
+    if (data.page_count) entry.pageCount = data.page_count;
+    if (data.combined) entry.combined = data.combined;
+    if ('recognised' in data || 'status' in data) entry.pages[page] = { ...data, preview_png: null };
 }
 
 el('clearAll').addEventListener('click', () => {
@@ -353,7 +663,7 @@ function message(text, bad) {
     box.innerHTML = text || '';
 }
 
-async function checkOne(entry, file, template, side, page, free, slot = 'front', cut = null) {
+async function checkOne(entry, file, template, side, page, free, slot = 'front', cut = null, batch = false) {
     const body = new FormData();
     // The server holds the bytes for a while after the first check, so a different template,
     // material or page is judged WITHOUT sending the file again. A token that has expired (410)
@@ -369,24 +679,29 @@ async function checkOne(entry, file, template, side, page, free, slot = 'front',
         body.append('material', free.material);
         body.append('width', free.width);
         body.append('height', free.height);
+        // Only the tunnel sides chosen: a material without one sends exactly what it always did.
+        for (const [field, value] of Object.entries(free.tunnel || {})) if (value) body.append(field, value);
     }
     // Which separation is the knife, when the customer picked one from the file's own list.
     if (cut) body.append('cut', cut);
     // 'back' silences the wykrojnik check: the die line travels with the front file of a pair.
     if (side) body.append('side', side);
     if (page) body.append('page', page);
+    // Every page from `page` on, as many as the server's time budget allows (runBatch).
+    if (batch) body.append('pages', 'all');
     const url = held ? `${BASE}/api/recheck/${encodeURIComponent(held)}`
         : file.path ? `${BASE}/api/check-path` : `${BASE}/api/check`;
     const resp = await fetch(url, { method: 'POST', body, headers: authHeaders() });
     if (resp.status === 401) {
-        goToLogin();
+        // The session ran out mid-visit: the files already on the page wait for the login too.
+        askToLogIn(ENTRIES.flatMap((e) => [e.front, e.back]).filter((f) => f instanceof File));
         return { error: 'Zaloguj się, żeby sprawdzić plik.' };
     }
     if (resp.status === 410 && held) {
         // A design from the editor has no bytes here to send again: it is saved again there.
         if (file.held) return { error: 'Projekt wygasł — zapisz go jeszcze raz w edytorze.' };
         entry.tokens[slot] = null;
-        return checkOne(entry, file, template, side, page, free, slot, cut);
+        return checkOne(entry, file, template, side, page, free, slot, cut, batch);
     }
     if (resp.status === 413) return { error: tooBigMessage(file.name, file.size) };
     try {
@@ -406,20 +721,87 @@ async function checkOne(entry, file, template, side, page, free, slot = 'front',
    subdomain would see no session at all. Standalone (no `gated`), none of this runs and the page
    behaves exactly as it always has. */
 if (GATED) {
+    // Announces the visit only. Reading the page needs no login: the prompt comes with a file.
     fetch(`${BASE}/api/session?opened=1`, { headers: authHeaders() })
-        .then((resp) => resp.json())
-        .then((data) => {
-            if (data.authenticated) return;
-            message('Zaloguj się, żeby sprawdzić plik. Przenosimy Cię do logowania…', true);
-            setTimeout(goToLogin, 1200);
-        })
         .catch(() => { /* offline: the check itself will say so */ });
+}
+
+/* ── Files dropped before the login ──────────────────────────────────────────
+   They wait in IndexedDB (which stores File objects whole) while the customer logs in, and the
+   login sends them back to /plik, where the check starts by itself. */
+const PENDING_FILES_DB = 'prepress-pending-files';
+const PENDING_FILES_MAX_AGE_MS = 30 * 60 * 1000;
+const LOGIN_COUNTDOWN_S = 5;
+
+function pendingFilesStore(mode) {
+    return new Promise((resolve, reject) => {
+        const opening = indexedDB.open(PENDING_FILES_DB, 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('files');
+        opening.onsuccess = () => resolve(opening.result.transaction('files', mode).objectStore('files'));
+        opening.onerror = () => reject(opening.error);
+    });
+}
+
+function requestResult(request) {
+    return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+async function stashPendingFiles(files) {
+    const store = await pendingFilesStore('readwrite');
+    await requestResult(store.put({ files, at: Date.now() }, 'pending'));
+}
+
+/* The waiting files, removed from the stash; none when there is no stash or it went stale. */
+async function takePendingFiles() {
+    const store = await pendingFilesStore('readwrite');
+    const stash = await requestResult(store.get('pending'));
+    await requestResult(store.delete('pending'));
+    return stash && Date.now() - stash.at < PENDING_FILES_MAX_AGE_MS ? stash.files : [];
+}
+
+let loginCountdown = null;
+
+function askToLogIn(files) {
+    const prompt = el('loginPrompt');
+    if (prompt.open) return;
+    if (!LOGIN_URL) return message('Zaloguj się, żeby sprawdzić plik.', true);
+    // A browser that refuses IndexedDB (private mode) still gets the login, without the files.
+    const stashed = stashPendingFiles(files).catch(() => {});
+    const leave = async () => {
+        clearInterval(loginCountdown);
+        await stashed;
+        window.location.href = LOGIN_URL.replace('{next}', encodeURIComponent(`${BASE}/plik`));
+    };
+    let secondsLeft = LOGIN_COUNTDOWN_S;
+    el('loginCount').textContent = secondsLeft;
+    el('loginNow').onclick = leave;
+    loginCountdown = setInterval(() => {
+        secondsLeft -= 1;
+        el('loginCount').textContent = secondsLeft;
+        if (secondsLeft <= 0) leave();
+    }, 1000);
+    prompt.showModal();
+}
+
+el('loginCancel').addEventListener('click', () => el('loginPrompt').close());
+// Esc, the button: either way the countdown stops and the files do not wait for a later login.
+el('loginPrompt').addEventListener('close', () => {
+    clearInterval(loginCountdown);
+    takePendingFiles().catch(() => {});
+});
+
+if (GATED && authHeaders().Authorization) {
+    takePendingFiles().then((files) => { if (files.length) takeFiles(files); }).catch(() => {});
 }
 
 /* One entry, both sides, front first. An unstamped front comes back with candidates; a pick
    re-runs BOTH sides against the chosen template, so przód and tył are judged by the same lines. */
 async function check(entry, template, page = 0, free = null, cut = null) {
     entry.args = { template, page, free, cut };
+    entry.pageArgs[page] = { template, free, cut };
     // What the last check said about this file — a refused re-check (a 5×5 mm size on a 3 mm
     // material) must leave the settings card standing, or the customer is stuck (2026-09-03).
     const known = (entry.view && entry.view.front) || null;
@@ -435,6 +817,7 @@ async function check(entry, template, page = 0, free = null, cut = null) {
         return setView(entry, { state: 'error', front: known,
                                 message: 'Nie udało się sprawdzić pliku: ' + e.message });
     }
+    notePage(entry, page, front);
     if (front.error) return setView(entry, { state: 'error', message: front.error, front: known });
     if (back && back.error) return setView(entry, { state: 'error', message: 'Tył: ' + back.error });
     if (!front.recognised && (front.candidates || []).length) {
@@ -461,6 +844,7 @@ function levelOf(entry) {
     const view = entry.view;
     if (!view || view.state === 'checking') return 'wait';
     if (view.state === 'error') return 'red';
+    if (entry.combined) return PrepressBatchPages.combinedDot(entry.combined.level);
     if (view.state !== 'report') return 'ask';
     const levels = [...(view.front.checks || []), ...((view.back && view.back.checks) || [])]
         .map((c) => c.level);
@@ -470,6 +854,7 @@ function levelOf(entry) {
 function renderTiles() {
     const box = el('tiles');
     box.hidden = ENTRIES.length < 2;
+    document.body.classList.toggle('has-files', ENTRIES.length > 0);
     el('clearAll').hidden = !ENTRIES.length;
     box.innerHTML = ENTRIES.map((entry) => `
         <button type="button" class="tile${entry === CURRENT ? ' now' : ''}" data-id="${entry.id}"
@@ -482,11 +867,12 @@ function renderTiles() {
 
 /* ── Painting the panel for the selected entry ─────────────────────────────── */
 function paint(entry) {
-    ['reportCard', 'modelWrap', 'pickTpl', 'freeSize', 'overlayCard', 'actionsCard',
-     'pageNav'].forEach((id) => { el(id).hidden = true; });
+    ['reportCard', 'verdict', 'modelWrap', 'pickTpl', 'freeSize', 'overlayCard', 'actionsCard',
+     'pageNav', 'batchLine'].forEach((id) => { el(id).hidden = true; });
     message('');
     if (!entry || !entry.view) return;
     const view = entry.view;
+    paintPages(entry);
     if (view.state === 'checking') {
         return message(`<span class="spin"></span>Sprawdzamy ${escapeHtml(entry.front.name)}…`, false);
     }
@@ -496,28 +882,13 @@ function paint(entry) {
         return;
     }
     const front = view.front;
-    // A multi-page file gets pagination: each page is its own full check (both sides of a pair).
-    if (front.recognised && (front.page_count || 1) > 1) {
-        const nav = el('pageNav');
-        nav.hidden = false;
-        nav.innerHTML = Array.from({ length: front.page_count }, (_, i) =>
-            `<button type="button" class="pick${i === (front.page || 0) ? ' now' : ''}"
-                     data-page="${i}">Strona ${i + 1}</button>`).join('');
-        nav.querySelectorAll('[data-page]').forEach((btn) =>
-            btn.addEventListener('click', () => {
-                if (Number(btn.dataset.page) !== (front.page || 0)) {
-                    check(entry, entry.args.template, Number(btn.dataset.page), entry.args.free,
-                          entry.args.cut);
-                }
-            }));
-    }
     if (view.state === 'candidates') {
         el('pickTpl').hidden = false;
         el('pickBtns').innerHTML = front.candidates.map((c) =>
             `<button type="button" class="pick" data-tpl="${escapeHtml(c.token)}">
                  ${escapeHtml(c.name)}</button>`).join('');
         el('pickBtns').querySelectorAll('[data-tpl]').forEach((btn) =>
-            btn.addEventListener('click', () => check(entry, btn.dataset.tpl)));
+            btn.addEventListener('click', () => check(entry, btn.dataset.tpl, entry.args.page)));
         return;
     }
     if (view.state === 'free') {
@@ -528,7 +899,7 @@ function paint(entry) {
             ? `<div class="unrec">Bitmapa nie ma naszego szablonu.<br>
                <span class="note">Wskaż materiał i rozmiar obok, a sprawdzimy ją w tym rozmiarze.</span></div>`
             : `<div class="unrec">Nie rozpoznaliśmy szablonu.<br>
-               <span class="note">Projekt na fladze? Pobierz szablon z <a href="${BASE}/">generatora</a>
+               <span class="note">Projekt na fladze? Pobierz szablon z <a href="${BASE}/szablony">generatora</a>
                i umieść projekt na nim. Inny produkt? Wskaż materiał i rozmiar obok.</span></div>`;
         return;
     }
@@ -537,15 +908,106 @@ function paint(entry) {
     if (front.template_token && front.show_model) showModel(front, view.back, entry.front.name);
 }
 
+/* A multi-page file: the combined line, then one row per page — its dot, „Strona N" and what it
+   was judged against or what it still needs. A click checks that page alone, with that page's own
+   template pick or size (a pair keeps one pick for both sides and every page, as before). */
+function paintPages(entry) {
+    if (entry.pageCount < 2) return;
+    const rows = window.PrepressBatchPages;
+    const running = !!(entry.batch && entry.batch.running);
+    const line = el('batchLine');
+    line.textContent = entry.batch && entry.batch.error ? entry.batch.error
+        : running ? rows.pendingText(entry.pages.filter(Boolean).length, entry.pageCount)
+        : entry.combined ? 'Całe zamówienie: ' + entry.combined.summary : '';
+    line.hidden = !line.textContent;
+    const nav = el('pageNav');
+    nav.hidden = false;
+    nav.innerHTML = Array.from({ length: entry.pageCount }, (_, i) => {
+        const row = rows.pageRow(entry.pages[i], running);
+        const now = i === entry.args.page;
+        return `<button type="button" class="tile page-row${now ? ' now' : ''}" data-page="${i}"
+                    aria-label="${escapeHtml(rows.spokenLabel(i, row))}"${now ? ' aria-current="true"' : ''}>
+                    <span class="dot ${row.dot}"></span>
+                    <span><b>Strona ${i + 1}</b> <span class="note">${escapeHtml(row.detail)}</span></span>
+                </button>`;
+    }).join('');
+    nav.querySelectorAll('[data-page]').forEach((btn) => btn.addEventListener('click', () => {
+        const page = Number(btn.dataset.page);
+        if (page === entry.args.page) return;
+        const args = entry.back ? entry.args : (entry.pageArgs[page] || {});
+        check(entry, args.template || null, page, args.free || null, args.cut || null);
+    }));
+    // The whole order's report is there as soon as any page has a combined verdict.
+    if (entry.combined) offerActions();
+}
+
+/* A batch step: the rows and the tiles move, the page on screen (and its 3D scene) stays put. */
+function refreshPages(entry) {
+    renderTiles();
+    if (entry === CURRENT) paintPages(entry);
+}
+
+/* Shape carries the level, colour only repeats it. */
+const SVG_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
+const LEVEL_ICON = {
+    green: SVG_OPEN + '<circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>',
+    amber: SVG_OPEN + '<path d="M12 3L22 20H2z"/><path d="M12 10v4.5M12 17.5v.01"/></svg>',
+    red: SVG_OPEN + '<path d="M8 2.5h8l5.5 5.5v8L16 21.5H8L2.5 16V8z"/><path d="M9 9l6 6M15 9l-6 6"/></svg>',
+    info: SVG_OPEN + '<circle cx="12" cy="12" r="10"/><path d="M12 11v6M12 7.5v.01"/></svg>',
+};
+const SEVERITY_ORDER = ['red', 'amber', 'info'];
+const GROUP_NAME = { red: 'Błędy', amber: 'Uwagi', info: 'Informacje' };
+const COUNT_WORDS = {
+    red: { one: 'błąd', few: 'błędy', many: 'błędów' },
+    amber: { one: 'uwaga', few: 'uwagi', many: 'uwag' },
+    info: { one: 'informacja', few: 'informacje', many: 'informacji' },
+};
+const VERDICT = {
+    red: { title: 'Nie nadaje się do druku', next: 'Popraw błędy z listy poniżej i wgraj plik ponownie.' },
+    amber: { title: 'Wymaga poprawy', next: 'Popraw uwagi z listy poniżej i wgraj plik ponownie.' },
+    green: { title: 'Gotowy do druku', next: 'Wyślij nam pliki razem z raportem PDF.' },
+};
+const polishPlural = new Intl.PluralRules('pl');
+function countWord(level, count) {
+    if (level === 'green') return 'w porządku';
+    return COUNT_WORDS[level][polishPlural.select(count)] || COUNT_WORDS[level].many;
+}
+
+/* The verdict in words for everything on screen (both sides of a pair): worst level, then the counts. */
+function paintVerdict(checks) {
+    const counts = { red: 0, amber: 0, info: 0, green: 0 };
+    checks.forEach((c) => { if (c.level in counts) counts[c.level] += 1; });
+    const level = counts.red ? 'red' : counts.amber ? 'amber' : 'green';
+    el('verdict').hidden = false;
+    el('verdict').dataset.level = level;
+    el('verdictIcon').innerHTML = LEVEL_ICON[level];
+    el('verdictTitle').textContent = VERDICT[level].title;
+    el('verdictTally').innerHTML = SEVERITY_ORDER.concat('green').map((key) =>
+        `<li data-level="${key}"${counts[key] ? '' : ' data-zero'}>${LEVEL_ICON[key]}
+            <b>${counts[key]}</b> ${countWord(key, counts[key])}</li>`).join('');
+    el('verdictNext').innerHTML = `<b>Co dalej:</b> ${VERDICT[level].next}`;
+}
+
+/* One side's findings: a group per severity, each finding with why and how to fix; what passed folds away. */
 function checksHtml(data) {
-    return (data.checks || []).map((c) => `
-        <div class="chk ${escapeHtml(c.level)}">
-            <span class="dot"></span>
-            <span>
-                <span class="t">${escapeHtml(c.title || c.code)}</span>
-                ${c.detail ? `<div class="d">${escapeHtml(c.detail)}</div>` : ''}
-            </span>
-        </div>`).join('');
+    const checks = data.checks || [];
+    const groups = SEVERITY_ORDER.map((level) => {
+        const found = checks.filter((c) => c.level === level);
+        if (!found.length) return '';
+        return `<section class="sev-group" data-level="${level}">
+            <h3 class="sev-title">${LEVEL_ICON[level]}${GROUP_NAME[level]} <span>(${found.length})</span></h3>
+            <ul class="findings">${found.map((c) => `<li class="finding">
+                <div class="finding-title">${escapeHtml(c.title || c.code)}</div>
+                ${c.detail ? `<div class="finding-detail">${escapeHtml(c.detail)}</div>` : ''}
+                ${c.fix ? `<div class="finding-fix"><b>Jak poprawić:</b> ${escapeHtml(c.fix)}</div>` : ''}
+            </li>`).join('')}</ul></section>`;
+    }).join('');
+    const greens = checks.filter((c) => c.level === 'green');
+    const fold = !greens.length ? '' : `<details class="ok-fold"${groups ? '' : ' open'}>
+        <summary>W porządku (${greens.length})</summary>
+        <ul class="findings">${greens.map((c) => `<li class="finding-ok">${LEVEL_ICON.green}
+            <span>${escapeHtml(c.title || c.code)}</span></li>`).join('')}</ul></details>`;
+    return groups + fold;
 }
 
 /* The measured size of the separation that was read as the knife — so the picker says
@@ -578,6 +1040,7 @@ function sizeHints(front) {
         const size = options[Number(btn.dataset.size)].size;
         el('freeW').value = Math.round(size[0]);
         el('freeH').value = Math.round(size[1]);
+        showCutNote();
     }));
     return named || (pageMm.length === 2 ? pageMm : null);
 }
@@ -590,14 +1053,35 @@ async function loadMaterials() {
     el('freeMat').innerHTML = MATERIALS.map((m) =>
         `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)}</option>`).join('');
 }
+/* The tunnel picker for the chosen material (`chosen` = { left: 90 }), redrawn when the material changes. */
+const Finishing = window.PrepressFinishingFields;
+function showTunnel(chosen) {
+    const material = (MATERIALS || []).find((m) => m.id === el('freeMat').value);
+    Finishing.renderTunnelFields(el('tunnelBox'), material, chosen);
+    showCutNote();
+}
+function showCutNote() {
+    const note = el('tunnelBox').querySelector('.tunnel-cut');
+    if (note) note.textContent = Finishing.cutNote(Number(el('freeW').value), Number(el('freeH').value),
+                                                   Finishing.readTunnelFields(el('tunnelBox')));
+}
+/* The four request fields back into the picker's { side: width }. */
+function chosenTunnel(fields) {
+    return Object.fromEntries(Finishing.SIDES.map((side) => [side, Number((fields || {})[`tunnel_${side}_mm`]) || 0]));
+}
 // Bound once; they read whichever entry is selected when used.
 function runSettings() {
     if (!CURRENT) return;
-    check(CURRENT, null, 0, { material: el('freeMat').value, width: el('freeW').value,
-                              height: el('freeH').value }, el('cutSel').value || null);
+    check(CURRENT, null, CURRENT.args.page, { material: el('freeMat').value, width: el('freeW').value,
+                                              height: el('freeH').value,
+                                              tunnel: Finishing.readTunnelFields(el('tunnelBox')) },
+          el('cutSel').value || null);
 }
 el('freeBtn').addEventListener('click', runSettings);
 el('cutSel').addEventListener('change', runSettings);
+el('freeMat').addEventListener('change', () => showTunnel(null));
+['freeW', 'freeH'].forEach((id) => el(id).addEventListener('input', showCutNote));
+el('tunnelBox').addEventListener('change', showCutNote);
 
 /* The settings card: material, finished size and — when the file names any separation — which of
    them is the knife. Shown for every file that is not on one of our templates, before AND after
@@ -619,17 +1103,24 @@ async function paintSettings(entry) {
            i rozmiar gotowego produktu, a sprawdzimy spady, obszar bezpieczny, rozdzielczość
            i kolory według zasad dla tego materiału.`;
     const asked = entry.args.free;
+    // A file stamped by our generator names its own material, visible size and tunnel (front frame).
+    const stamped = asked ? null : front.expected;
     if (asked) {
         el('freeMat').value = asked.material;
         el('freeW').value = asked.width;
         el('freeH').value = asked.height;
         sizeHints(front);
+        showTunnel(chosenTunnel(asked.tunnel));
     } else {
-        const prefill = sizeHints(front);
+        // Without this the card showed the FIRST material for a returned generator file (plan step 10).
+        if (stamped && MATERIALS.some((m) => m.id === stamped.material_id)) el('freeMat').value = stamped.material_id;
+        const hinted = sizeHints(front);
+        const prefill = stamped ? Finishing.visibleSize(stamped) : hinted;
         if (prefill) {
             el('freeW').value = Math.round(prefill[0]);
             el('freeH').value = Math.round(prefill[1]);
         }
+        showTunnel(((stamped || {}).finishing || {}).tunnel);
     }
     // The knife: only when the file names separations at all. "auto" is the name heuristic.
     const spots = front.separations || [];
@@ -656,6 +1147,7 @@ function renderReport(entry, front, back) {
         return;
     }
     el('summary').textContent = front.summary || '';
+    paintVerdict([...(front.checks || []), ...((back && back.checks) || [])]);
     const assumed = front.free_size
         ? `<p class="assumed">Sprawdzono względem podanego materiału i rozmiaru, nie naszego szablonu.
            Raport jest trafny na tyle, na ile trafne były te dane.</p>`
@@ -773,13 +1265,39 @@ function overlayLegend(front) {
             ? ' Czerwone i bursztynowe pola: miejsca z wyniku kontroli.' : '');
 }
 
-/* ── Report PDF + the mail ─────────────────────────────────────────────────── */
-function subjectLine(front) {
-    const exp = front.expected || {};
-    const what = (front.material && front.material.name) || exp.label || '';
-    const size = exp.netto_mm ? `${Math.round(exp.netto_mm[0])}×${Math.round(exp.netto_mm[1])} mm` : '';
-    return [what, size].filter(Boolean).join(' · ');
+/* ── The preview, full screen ────────────────────────────────────────────────
+   Step 0 fits the whole page in the window; each step doubles it. Panning is the box's own scroll;
+   a pinch is the browser's. */
+const ZOOM_MAX_STEP = 4;
+let zoomStep = 0;
+function setZoom(step) {
+    const box = el('zoomScroll'), image = el('zoomImage');
+    const centreX = (box.scrollLeft + box.clientWidth / 2) / (box.scrollWidth || 1);
+    const centreY = (box.scrollTop + box.clientHeight / 2) / (box.scrollHeight || 1);
+    zoomStep = Math.min(ZOOM_MAX_STEP, Math.max(0, step));
+    image.style.width = '0';   // no scrollbars while the box is measured
+    const fit = Math.min(box.clientWidth / image.naturalWidth, box.clientHeight / image.naturalHeight);
+    image.style.width = `${Math.round(image.naturalWidth * fit * 2 ** zoomStep)}px`;
+    box.scrollLeft = centreX * box.scrollWidth - box.clientWidth / 2;
+    box.scrollTop = centreY * box.scrollHeight - box.clientHeight / 2;
+    el('zoomOut').disabled = zoomStep === 0;
+    el('zoomIn').disabled = zoomStep === ZOOM_MAX_STEP;
 }
+el('overlayZoom').addEventListener('click', () => {
+    el('overlay').toBlob((blob) => {
+        const image = el('zoomImage');
+        image.onload = () => { el('zoomView').showModal(); setZoom(0); };
+        image.src = URL.createObjectURL(blob);
+    });
+});
+el('zoomIn').addEventListener('click', () => setZoom(zoomStep + 1));
+el('zoomOut').addEventListener('click', () => setZoom(zoomStep - 1));
+el('zoomImage').addEventListener('click', () => setZoom(zoomStep === ZOOM_MAX_STEP ? 0 : zoomStep + 1));
+el('zoomClose').addEventListener('click', () => el('zoomView').close());
+el('zoomView').addEventListener('close', () => URL.revokeObjectURL(el('zoomImage').src));
+
+/* ── Report PDF + the mail ─────────────────────────────────────────────────── */
+const subjectLine = window.PrepressBatchPages.subjectLine;
 
 /* One mail for the whole batch: a customer sending six files should write one message, not six.
    Capped, because a mailto: goes through the OS shell and a long one is silently dropped. */
@@ -806,19 +1324,24 @@ function offerActions() {
 
 el('reportBtn').addEventListener('click', async () => {
     const entry = CURRENT;
-    if (!entry || !entry.view || entry.view.state !== 'report') return;
-    const { front, back } = entry.view;
+    // A multi-page file reports the whole order, even while the page on screen has no verdict.
+    const order = entry && entry.combined;
+    if (!entry || !entry.view || (entry.view.state !== 'report' && !order)) return;
+    const front = entry.view.front || entry.pages[0] || {};
+    const back = entry.view.back;
     const btn = el('reportBtn');
     btn.disabled = true;
     const label = btn.textContent;
     btn.innerHTML = '<span class="spin"></span>Przygotowujemy raport…';
     try {
         const rows = (data) => (data.checks || []).map((c) =>
-            ({ level: c.level, title: c.title || c.code, detail: c.detail || '' }));
-        const checks = back
+            ({ level: c.level, title: c.title || c.code, detail: c.detail || '', fix: c.fix || '' }));
+        const checks = order ? window.PrepressBatchPages.reportRows(entry.pages, entry.pageCount)
+            : back
             ? [...rows(front), { level: 'info', title: `Tył — ${back.summary || ''}` }, ...rows(back)]
             : rows(front);
-        const overlay = el('overlayCard').hidden ? null
+        // The picture is one page; a whole-order report would label it as all of them.
+        const overlay = order || el('overlayCard').hidden ? null
             : el('overlay').toDataURL('image/png').split(',')[1];
         const resp = await fetch(`${BASE}/api/report`, {
             method: 'POST',
@@ -826,7 +1349,7 @@ el('reportBtn').addEventListener('click', async () => {
             body: JSON.stringify({
                 filename: entry.front.name, subject: subjectLine(front),
                 checked_at: new Date().toLocaleString('pl-PL'),
-                summary: front.summary || '', checks,
+                summary: (order ? order.summary : front.summary) || '', checks,
                 overlay_png: overlay, legend: overlay ? overlayLegend(front) : '',
             }),
         });

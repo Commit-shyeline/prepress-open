@@ -3,8 +3,8 @@
 Open-source prepress for print shops: **issue the template, then check the artwork against it.**
 
 > ⚠️ **Young, but in use.** The whole loop runs: define materials, generate a template, hand it to a
-> customer, take the file back on a page they can drop it onto, and get a report from fourteen rules
-> measured off a render and read off the PDF's own objects. It has been serving one print shop's
+> customer, take the file back on a page they can drop it onto, and get a report from 33 rules (70
+> distinct findings, 32 of them amber or red by default) measured off a render and read off the PDF's own objects. It has been serving one print shop's
 > customers rather than only its own test suite. Expect rough edges at the seams, not in the engine.
 
 ## The gap this exists to fill
@@ -64,8 +64,8 @@ panel refuses to work at all rather than falling back to something guessable.
 
 Materials carry the rules — bleed, safe margin, minimum resolution, roll width, colour mode, whether
 the material is cut work, where the spec block sits — so a shop changes what it demands without
-touching code. The panel also sets **how serious each rule is**: any of the fourteen can be silenced
-or moved between info, amber and red, because that is a business judgement rather than a technical
+touching code. The panel also sets **how serious each rule is**: any of the 33 can be silenced
+or moved between info, amber and red — for the whole shop or for one material — because that is a business judgement rather than a technical
 one. And every sentence a customer reads is editable there too; the engine only ever emits a code
 plus numbers.
 
@@ -98,6 +98,15 @@ The maths lives in `prepress/static/model-map.js` and is tested under Node; the 
 `prepress/static/product-model.js`, shared by the panel and the viewer.
 `scripts/model_fit_check.cjs model.glb` is the oracle: on a model whose islands already lie where
 the page has their pieces, the automatic fit must come back as the identity, upright, unmirrored.
+
+## Checking a whole multi-page file
+
+`pages=all` on `/api/check`, `/api/check-path` or `/api/recheck/<token>` judges every page of one
+PDF (at most 50) and answers with one verdict for the order. Each request judges pages from `page`
+on for about 30 s and returns `next_page`; post `pages=all&page=<next_page>` to the recheck URL
+until it is `null`. `combined` carries the order's level (`red`, `amber`, `green`, or `incomplete`
+while a page has no verdict) and its one-line summary; a later single-page recheck of the same
+token (`page=3&template=…`) updates it. Without `pages`, every answer is what it always was.
 
 ## What is missing
 

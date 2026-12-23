@@ -9,14 +9,24 @@
 <style>
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--canvas); color: var(--ink);
-       font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+       font: 15px/1.5 var(--font); }
 header b { font-size: 16px; } header span { opacity: .7; font-size: 12.5px; }
-main { max-width: 1080px; margin: 0 auto; padding: 20px; display: grid; gap: 18px;
-       grid-template-columns: minmax(0, 360px) minmax(0, 1fr); align-items: start; }
-@media (max-width: 860px) { main { grid-template-columns: 1fr; } }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
-     margin: 0 0 12px; }
+/* Words and cards on the left, the flag a column of its own on the right, from the bar down. */
+.page { max-width: 1280px; margin: 0 auto; padding: 0 24px; display: grid; gap: 24px;
+        grid-template-columns: minmax(0, 2.25fr) minmax(0, 1fr); align-items: start; }
+.page-head { padding: 48px 0 12px; }
+.page-head h1 { margin: 0; font-size: clamp(2rem, 3.4vw, 2.5rem); line-height: 1.12;
+                letter-spacing: -.02em; max-width: 24ch; text-wrap: balance; }
+.page-head p { margin: 14px 0 0; max-width: 60ch; font-size: 1.0625rem; color: var(--muted);
+               text-wrap: pretty; }
+main { padding: 20px 0 32px; display: grid; gap: 24px;
+       grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: start; }
+@media (max-width: 1100px) { .page { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); }
+                            .page { padding-inline: 16px; }
+                            .page-head { padding: 32px 0 8px; } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+h2 { font-size: 1.25rem; line-height: 1.2; margin: 0 0 16px; }
 label { display: block; font-size: 12.5px; font-weight: 600; margin: 10px 0 4px; }
 input, select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
                 background: var(--surface); color: var(--ink); font: inherit; }
@@ -51,6 +61,13 @@ td.num { text-align: right; white-space: nowrap; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
           margin-top: 10px; }
 .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; }
+/* The tunnel picker (finishing-fields.js): the selects wrap, so at 375 px they stack, never overflow. */
+fieldset.tunnel { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0 0; padding: 4px 10px 8px;
+                  min-width: 0; }
+fieldset.tunnel legend { font-size: 12.5px; font-weight: 600; padding: 0 4px; }
+.tunnel-sides { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.tunnel-sides label { flex: 1 1 140px; margin: 4px 0 0; }
+.tunnel-cut { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; }
 /* One row per template: name, size, two quiet actions. The family name lives in the group
    header above the rows, and everything true of EVERY template is said once, above the list. */
 .tpl-family { font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
@@ -63,8 +80,8 @@ td.num { text-align: right; white-space: nowrap; }
        border-bottom: 1px solid var(--line); }
 .tpl:last-child { border-bottom: 0; }
 .tpl .nm { font-weight: 700; }
-.tpl .sz { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
-           white-space: nowrap; }
+.tpl .sz { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tpl .sz .pr { white-space: nowrap; }
 .tpl .fill { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline;
              flex-wrap: wrap; }
 .tpl .note { flex-basis: 100%; margin: 0; }
@@ -74,76 +91,43 @@ td.num { text-align: right; white-space: nowrap; }
               color: var(--ink); }
 .tpl .act a.main { background: var(--accent-mid); border-color: var(--accent-mid); color: #fff; }
 
-/* ── Hero ──
-   A real flag turning behind the headline. The words are plain HTML and never wait for WebGL: if
-   the iframe fails, is blocked, or the visitor asked for reduced motion, the hero is simply a
-   headline and a button on the page's own background. */
-/* Text and flag each get their own COLUMN, and neither is laid over the other.
-   The previous version floated the copy on top of the 3D behind a pale gradient, which washed the
-   print out to a ghost of itself to keep the words readable: the flag is the product, and a wash
-   over the product to rescue text that should not have been there is a poor trade (the shop,
-   2026-08-31). Side by side, the copy sits on the page's own background and the artwork is shown
-   at full strength. */
-.hero { position: relative; overflow: hidden; border-bottom: 1px solid var(--line);
-        min-height: 470px;
-        display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-        align-items: center;
-        background: linear-gradient(180deg,
-                    color-mix(in srgb, var(--accent-mid) 9%, var(--canvas)), var(--canvas)); }
-/* In its own cell, so a close-up in the tour never reaches the words. The fade is only along the
-   bottom, where the section ends: a 3D scene meeting a hard edge there reads as a guillotine
-   straight across the flag. */
-.hero-flag { width: 100%; height: 100%; min-height: 470px; border: 0;
-             pointer-events: none; align-self: stretch;
-             /* Second column, though it comes FIRST in the markup: the flag is decoration and the
-                heading is the page's real opening, so a screen reader and a search engine should
-                meet the words first. Grid places it, source order does not. */
-             grid-column: 2; grid-row: 1;
-             -webkit-mask-image: linear-gradient(180deg, #000 74%, transparent 98%);
-             mask-image: linear-gradient(180deg, #000 74%, transparent 98%); }
-.hero-inner { grid-column: 1; grid-row: 1;
-              padding: 90px 12px 58px 20px; display: flex; flex-direction: column;
-              align-items: flex-start; gap: 14px; justify-self: end;
-              max-width: 560px; }
-.hero h1 { margin: 0; font-size: clamp(26px, 4vw, 40px); line-height: 1.12; font-weight: 800;
-           letter-spacing: -.02em; max-width: 16ch; text-wrap: balance; }
-.hero p { margin: 0; max-width: 46ch; color: var(--muted); font-size: 15.5px; }
-.hero .cta { display: inline-block; margin-top: 4px; padding: 13px 22px; border-radius: 10px;
-             background: var(--accent-mid); color: #fff; font-weight: 800; font-size: 16px;
-             text-decoration: none; border: 1px solid var(--accent-mid); }
-.hero .cta:hover { filter: brightness(1.06); }
-.hero .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-.hero .guide-link { color: var(--ink); font-weight: 700; font-size: 14.5px; }
-@media (max-width: 760px) {
-    /* Stacked: the flag flies in the upper half at full strength, the words sit under it on the
-       page's own background. Still no wash over the artwork. */
-    .hero { grid-template-columns: 1fr; grid-template-rows: 46svh auto; min-height: 0;
-            align-items: stretch; }
-    .hero-flag { min-height: 0; grid-column: 1; grid-row: 1;
-                 -webkit-mask-image: linear-gradient(180deg, #000 76%, transparent 99%);
-                 mask-image: linear-gradient(180deg, #000 76%, transparent 99%); }
-    .hero-inner { grid-column: 1; grid-row: 2;
-                  padding: 10px 18px 30px; max-width: none; justify-self: stretch; }
-    .hero h1 { max-width: none; }
-}
-}
+/* The turning flag, decoration in the third column: it stays in view, a full window tall, while
+   the cards scroll. Below three columns it follows the cards at half a screen. */
+.side { position: sticky; top: 0; height: 100dvh; min-width: 0; display: flex; flex-direction: column; }
+.side-flag { flex: 1; min-height: 0; width: 100%; border: 0; pointer-events: none; }
+/* „3D" on a row puts THAT product here: the frame then takes the pointer, and its actions sit above it. */
+.side.live .side-flag { pointer-events: auto; }
+.model-bar { padding: 20px 0 4px; }
+.model-bar .act { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.model-bar .act a, .model-bar .act button {
+    text-decoration: none; padding: 7px 11px; border-radius: 8px; font-weight: 600; font-size: 13px;
+    border: 1px solid var(--line); color: var(--ink); background: transparent; }
+.model-bar .act a.main { background: var(--accent-mid); border-color: var(--accent-mid); color: #fff; }
+.model-bar .hint { margin: 0; }
+.worn { list-style: none; margin: 0 0 6px; padding: 0; font-size: 13px; }
+.worn li { display: flex; align-items: center; gap: 8px; }
+.worn span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.worn button { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: transparent; color: var(--ink); font-weight: 600; font-size: 13px; }
+/* „Pełny ekran" restyles the frame in place: moving an iframe in the DOM reloads it and drops the upload. */
+.side-flag.full { position: fixed; inset: 0; z-index: 50; height: 100dvh; background: #fff; }
+.full-close { position: fixed; top: 12px; right: 12px; z-index: 51; min-height: 44px; padding: 0 14px;
+    border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink);
+    font-weight: 600; font-size: 13px; }
+@media (max-width: 1100px) { .side { position: static; height: auto; }
+                             .side-flag { flex: none; height: 60svh; } }
 </style>
 </head>
-<body class="hero-page">
+<body>
 {% with page_title = 'Szablony • Preflight • 3D',
         page_sub = 'Wybierz materiał i podaj wymiary' %}{% include "_brand_header.html" %}{% endwith %}
 
-<section class="hero">
-    <iframe class="hero-flag" id="heroFlag" title="" aria-hidden="true" tabindex="-1"
-            loading="lazy" scrolling="no"></iframe>
-    <div class="hero-inner">
-        <h1>Sprawdź swoje pliki, zanim pójdą do druku</h1>
-        <p>Wgraj projekt. Sprawdzimy rozdzielczość, spady, kolory i obszar bezpieczny,
-           i powiemy, co poprawić. Możesz też pobrać nasz szablon i projektować od razu na nim.</p>
-        <a class="cta" href="{{ base }}/plik">Sprawdź swoje pliki</a>
-        {% if guide_url %}<a class="guide-link" href="{{ guide_url }}" target="_blank" rel="noopener">Jak
-            przygotować plik do druku (PDF)</a>{% endif %}
-    </div>
+<div class="page">
+<div>
+<section class="page-head">
+    <h1>Szablony do projektowania</h1>
+    <p>Pobierz szablon PDF ze spadem, linią cięcia i obszarem bezpiecznym, w rozmiarze, w jakim
+       produkujemy.</p>
 </section>
 
 <main>
@@ -155,12 +139,12 @@ td.num { text-align: right; white-space: nowrap; }
             <span id="tplShared"></span>
         </p>
         <label class="tpl-pick">
-            <span>Rodzaj flagi</span>
+            <span>Kategoria:</span>
             <select id="tplFamily"></select>
         </label>
         <div id="tplList"></div>
         <p class="note" style="margin:10px 0 0">P.R. — bezpieczna powierzchnia reklamowa: tyle miejsca
-            masz na napisy i logo, w rozmiarze gotowej flagi.</p>
+            masz na napisy i logo, w rozmiarze gotowego produktu.</p>
     </div>
 
     <div class="card">
@@ -178,6 +162,7 @@ td.num { text-align: right; white-space: nowrap; }
                 <option value="m">m</option>
             </select>
         </div>
+        <div id="tunnelBox"></div>
 
         <label for="label">Opis <span class="hint">(opcjonalnie, trafia na stronę)</span></label>
         <input id="label" type="text" placeholder="np. Baner wejście">
@@ -197,6 +182,7 @@ td.num { text-align: right; white-space: nowrap; }
                 <span><i class="swatch" style="background:var(--brutto)"></i>brutto (krawędź strony)</span>
                 <span><i class="swatch" style="background:var(--netto)"></i>netto (linia cięcia)</span>
                 <span><i class="swatch" style="background:var(--safe)"></i>obszar bezpieczny</span>
+                <span id="bodyLegend" hidden><i class="swatch" style="background:var(--muted)"></i>krawędź flagi (tunel poza nią)</span>
             </div>
         </div>
     </div>
@@ -216,18 +202,46 @@ td.num { text-align: right; white-space: nowrap; }
         </div>
     </div>
 </main>
+</div>
+<aside class="side">
+    <div class="model-bar" id="modelBar" hidden>
+        <b id="modelName"></b>
+        <div class="act">
+            <a class="main" id="modelPdf">Pobierz szablon (PDF)</a>
+            <button type="button" id="modelUpload" data-side="front">Wgraj wypełniony szablon</button>
+            <button type="button" id="modelUploadBack" data-side="back" hidden>Wgraj tył</button>
+            <a id="modelDesign">Zaprojektuj online</a>
+            <button type="button" id="modelGlb">Pobierz model 3D (.glb)</button>
+            <button type="button" id="modelFull">Pełny ekran</button>
+        </div>
+        <input id="modelFile" type="file" accept=".pdf,.tif,.tiff,.png,.jpg,.jpeg" hidden>
+        <ul id="modelWorn" class="worn" hidden></ul>
+        <p id="modelStatus" role="status" hidden></p>
+        <p class="hint">Wgraj całą stronę szablonu, bez przycinania: PDF, TIFF, PNG lub JPG. PNG i JPG
+            zostają w Twojej przeglądarce, PDF i TIFF rysuje nasz serwer. <span id="modelTwoSided" hidden>Dwustronny
+            PDF wgrany jako przód ubiera obie strony. Osobny plik tyłu wgraj przyciskiem „Wgraj tył": bierzemy z niego pierwszą stronę.</span> Pełny raport z kontroli
+            dostaniesz w zakładce <a href="plik">Sprawdź plik</a>.</p>
+    </div>
+    <iframe class="side-flag" id="heroFlag" title="" aria-hidden="true" tabindex="-1"
+            loading="lazy" scrolling="no"></iframe>
+    <button type="button" id="modelFullClose" class="full-close" hidden>Zamknij pełny ekran</button>
+</aside>
+</div>
 
 <script src="{{ asset('last-artwork.js') }}"></script>
+<script src="{{ asset('model-download.js') }}"></script>
+<script src="{{ asset('finishing-fields.js') }}"></script>
 <script>
 /* The guide (the ? in the bar). */
 window.PREPRESS_TOUR = [
-    { element: '#tplCard', popover: { title: 'Gotowe szablony', description: 'Wybierz rodzaj flagi, pobierz szablon PDF i projektuj na nim: spad, linia cięcia i obszar bezpieczny są już zaznaczone. Przycisk 3D pokazuje kształt.' } },
+    { element: '#tplCard', popover: { title: 'Gotowe szablony', description: 'Wybierz kategorię, pobierz szablon PDF i projektuj na nim: spad, linia cięcia i obszar bezpieczny są już zaznaczone. Przycisk 3D pokazuje produkt obok, razem z jego opcjami.' } },
     { element: '#material', popover: { title: 'Własny rozmiar', description: 'Baner, płyta, naklejka? Wybierz materiał, podaj wymiary i pobierz szablon w tym rozmiarze.' } },
     { element: '#queue', popover: { title: 'Lista', description: 'Dodaj kilka rozmiarów — pobierzesz jeden PDF, strona na rozmiar.' } },
 ];
 </script>
 <script>
 const el = (id) => document.getElementById(id);
+const Finishing = window.PrepressFinishingFields;
 let MATERIALS = [];
 const queue = [];
 
@@ -236,15 +250,22 @@ fetch('api/materials').then((r) => r.json()).then((d) => {
     el('material').innerHTML = MATERIALS.length
         ? MATERIALS.map((m) => `<option value="${m.id}">${escapeHtml(m.name)}</option>`).join('')
         : '<option value="">Brak materiałów. Dodaj je w panelu admina.</option>';
-    showRules();
-    refreshPreview();
+    showMaterial();
 });
 
-el('material').addEventListener('change', () => { showRules(); refreshPreview(); });
+function showMaterial() {
+    Finishing.renderTunnelFields(el('tunnelBox'), material());
+    showRules();
+    refreshPreview();
+}
+
+el('material').addEventListener('change', showMaterial);
 for (const id of ['width', 'height', 'unit']) {
     el(id).addEventListener('input', refreshPreview);
     el(id).addEventListener('change', refreshPreview);
 }
+// The picker is redrawn per material, so its selects are listened to through the box.
+el('tunnelBox').addEventListener('change', refreshPreview);
 el('add').addEventListener('click', () => resolveCurrent().then((r) => { if (r) addToQueue(r); }));
 el('one').addEventListener('click', () => resolveCurrent().then((r) => { if (r) download([current()]); }));
 el('download').addEventListener('click', () => download(queue.map((q) => q.input)));
@@ -253,16 +274,27 @@ el('clear').addEventListener('click', () => { queue.length = 0; renderQueue(); }
 function current() {
     return { material: el('material').value, width: el('width').value.trim(),
              height: el('height').value.trim(), unit: el('unit').value,
-             label: el('label').value.trim() };
+             label: el('label').value.trim(), ...Finishing.readTunnelFields(el('tunnelBox')) };
 }
 
 function material() { return MATERIALS.find((m) => m.id === el('material').value); }
 
+const sideName = (side) => Finishing.SIDE_LABELS[side].toLowerCase();
+
+/** "lewa 90, góra 50" for an item's tunnel; '' without one. */
+function tunnelText(entry) {
+    const sewn = entry.sewn_sides_mm || {};
+    return Finishing.SIDES.filter((side) => sewn[side]).map((side) => `${sideName(side)} ${round(sewn[side])}`).join(', ');
+}
+
 function showRules() {
     const m = material();
+    const tunnel = Finishing.offeredTunnel(m);
     el('rules').innerHTML = m ? [
         `Spad: <b>${m.bleed_mm} mm</b> z każdej strony`,
-        `Obszar bezpieczny: <b>${m.safe_mm} mm</b> od linii cięcia`,
+        // With a tunnel the margin is measured from the flag's edge, not the knife (item.describe).
+        `Obszar bezpieczny: <b>${m.safe_mm} mm</b> od ${tunnel ? 'krawędzi flagi' : 'linii cięcia'}`,
+        tunnel ? `Tunel: <b>${tunnel.widths.join(' / ')} mm</b>, strony: ${tunnel.sides.map(sideName).join(', ')}` : null,
         m.min_dpi ? `Minimalna rozdzielczość: <b>${m.min_dpi} DPI</b>` : null,
         m.max_width_mm ? `Szerokość roli: <b>${m.max_width_mm} mm</b>` : null,
         m.colour === 'cmyk' ? 'Kolory: <b>CMYK</b>' : null,
@@ -274,31 +306,48 @@ let previewToken = 0;
 async function refreshPreview() {
     const token = ++previewToken;
     const input = current();
+    showCutNote(null);
     if (!input.material || !input.width || !input.height) { el('preview').innerHTML = ''; return; }
     const resolved = await postJson('api/resolve', input);
     if (token !== previewToken) return;                 // a later keystroke already won
     if (resolved.error) { el('preview').innerHTML = ''; showNotices([]); return; }
     drawPreview(resolved.item);
+    showCutNote(resolved.item);
     // Text comes rendered from the server: the wording belongs to the shop, so the page holds no
     // copy of it and cannot drift from what the admin wrote.
     showNotices(resolved.notices || []);
 }
 
-/** The three boxes, to scale, so the numbers are not abstract. */
+/** "Linia cięcia: 890 × 2590 mm" under the picker, from the server's item (its units already resolved). */
+function showCutNote(entry) {
+    const note = el('tunnelBox').querySelector('.tunnel-cut');
+    if (note) note.textContent = entry ? Finishing.cutNote(...Finishing.visibleSize(entry), current()) : '';
+}
+
+/** The boxes, to scale, so the numbers are not abstract. With a tunnel the flag's edge and the safe area
+ *  sit per side inside the cut; without one every box is centred. */
 function drawPreview(entry) {
     const [bw, bh] = entry.brutto_mm, [nw, nh] = entry.netto_mm, [sw, sh] = entry.safe_mm_box;
     const box = 300, k = box / Math.max(bw, bh);
     const w = bw * k, h = bh * k;
-    const rect = (rw, rh, colour, dash) =>
-        `<rect x="${(w - rw * k) / 2}" y="${(h - rh * k) / 2}" width="${rw * k}" height="${rh * k}"
+    const bleed = (bw - nw) / 2;
+    const rectAt = (x, y, rw, rh, colour, dash) =>
+        `<rect x="${x * k}" y="${y * k}" width="${rw * k}" height="${rh * k}"
                fill="none" stroke="${colour}" stroke-width="1.2"
                ${dash ? 'stroke-dasharray="4 3"' : ''}/>`;
+    const rect = (rw, rh, colour, dash) => rectAt((bw - rw) / 2, (bh - rh) / 2, rw, rh, colour, dash);
+    // SVG is y-down, so `top` is the inset from y = 0.
+    const inset = (sides, colour, dash) => rectAt(bleed + sides.left, bleed + sides.top,
+        nw - sides.left - sides.right, nh - sides.top - sides.bottom, colour, dash);
+    const sewn = entry.sewn_sides_mm;
+    el('bodyLegend').hidden = !sewn;
     el('preview').innerHTML =
         `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img"
               aria-label="Podgląd ${nw}×${nh} mm">
             ${rect(bw, bh, 'var(--brutto)')}
             ${rect(nw, nh, 'var(--netto)', true)}
-            ${rect(sw, sh, 'var(--safe)')}
+            ${sewn ? inset(sewn, 'var(--muted)', true) + inset(entry.safe_total_sides_mm, 'var(--safe)')
+                   : rect(sw, sh, 'var(--safe)')}
          </svg>`;
 }
 
@@ -319,7 +368,7 @@ async function resolveCurrent() {
 function addToQueue(resolved) {
     queue.push({ input: current(), item: resolved.item, page: resolved.page_mm });
     el('width').value = ''; el('height').value = ''; el('label').value = '';
-    el('preview').innerHTML = ''; showNotices([]);
+    el('preview').innerHTML = ''; showNotices([]); showCutNote(null);
     renderQueue();
     el('width').focus();
 }
@@ -335,8 +384,10 @@ function renderQueue() {
         const panels = (q.item.panels || 1) > 1
             ? ` <span class="hint">· ${q.item.panels} bryty</span>` : '';
         const name = q.item.label ? escapeHtml(q.item.label) + ' · ' : '';
+        const tunnel = tunnelText(q.item);
+        const tunnelNote = tunnel ? ` <span class="hint">· tunel: ${tunnel} mm</span>` : '';
         return `<tr>
-            <td>${name}${escapeHtml(q.item.material_name)}${scale}${panels}</td>
+            <td>${name}${escapeHtml(q.item.material_name)}${scale}${panels}${tunnelNote}</td>
             <td class="num">${round(nw)}×${round(nh)} mm</td>
             <td class="num">${round(pw)}×${round(ph)} mm</td>
             <td><button class="x" data-i="${index}" aria-label="Usuń">×</button></td>
@@ -410,9 +461,21 @@ async function loadTemplates() {
 
     /* Grouped by family — the word the sizes hang off. Sizes read in centimetres, because that is
        how flags are ordered (60×220), with the exact mm one hover away. */
+    // Everything that is not a flag falls into the product groups the website's visualiser uses.
+    const PRODUCT_FAMILIES = [
+        [/^Brama\s+pneumatyczna\s+SLIM\b/i, 'Bramy pneumatyczne SLIM'],
+        [/^Brama\s+pneumatyczna\b/i, 'Bramy pneumatyczne'],
+        [/^Brama\s+stałociśnieniowa\s+SLIM\b/i, 'Bramy stałociśnieniowe SLIM'],
+        [/^Brama\s+stałociśnieniowa\b/i, 'Bramy stałociśnieniowe'],
+        [/^Namiot\b/i, 'Namioty'], [/^Ekran\b/i, 'Ekrany'], [/^Słup\b/i, 'Słupy'],
+        [/^Chwiej\b/i, 'Chwieje'], [/^(Balon|Kula)\b/i, 'Balony i kule'],
+        [/^Ścianka\b/i, 'Ścianki tekstylne'], [/^Pufa\b/i, 'Pufy'], [/^Rollup\b/i, 'Rollupy'],
+    ];
     const familyOf = (name) => {
         const m = name.match(/^Flaga\s+(Vento\s+Regular|[SML]|XL)\b/i);
-        return m ? m[1].toUpperCase().replace(/\s+/, ' ') : 'POZOSTAŁE';
+        if (m) return m[1].toUpperCase().replace(/\s+/, ' ');
+        const product = PRODUCT_FAMILIES.find(([pattern]) => pattern.test(name));
+        return product ? product[1] : 'Inne';
     };
     const groups = new Map();
     templates.forEach((t) => {
@@ -421,10 +484,11 @@ async function loadTemplates() {
         groups.get(family).push(t);
     });
 
-    const labelFor = (family) => /^VENTO/.test(family) ? 'Vento Regular'
-        : family === 'POZOSTAŁE' ? 'Inne' : `Vento ${family}`;
+    const FLAG_ORDER = ['VENTO REGULAR', 'S', 'M', 'L', 'XL'];
+    const labelFor = (family) => family === 'VENTO REGULAR' ? 'Flagi Vento Regular'
+        : FLAG_ORDER.includes(family) ? `Flagi Vento ${family}` : family;
     // Price-list order, not the order the library happened to be imported in.
-    const ORDER = ['VENTO REGULAR', 'S', 'M', 'L', 'XL', 'POZOSTAŁE'];
+    const ORDER = [...FLAG_ORDER, ...PRODUCT_FAMILIES.map(([, label]) => label), 'Inne'];
     const families = [...groups.keys()].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
 
     const picker = el('tplFamily');
@@ -432,6 +496,13 @@ async function loadTemplates() {
         .map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(labelFor(f))}</option>`).join('');
     picker.addEventListener('change', () => showFamily(picker.value));
     showFamily(families[0]);
+    // „3D" stays a real link (new tab, no script), and a plain click shows the product beside the list.
+    el('tplList').addEventListener('click', (event) => {
+        const link = event.target.closest('a[data-model]');
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        showModel(templates.find((t) => t.token === link.dataset.model));
+    });
 
     function showFamily(family) {
         const list = groups.get(family) || [];
@@ -458,8 +529,8 @@ async function loadTemplates() {
                     ${t.note ? `<div class="note">${escapeHtml(t.note)}</div>` : ''}
                 </div>
                 <div class="act">
-                    <a href="model/${encodeURIComponent(t.token)}"
-                       title="Obróć flagę w 3D Kształt bierzemy z tego samego obrysu, który tnie ploter">3D</a>
+                    ${t.kind !== 'sheet' || t.has_model ? `<a href="model/${encodeURIComponent(t.token)}" data-model="${escapeHtml(t.token)}"
+                       title="${t.has_model ? 'Obróć produkt w 3D' : 'Obróć flagę w 3D Kształt bierzemy z tego samego obrysu, który tnie ploter'}">3D</a>` : ''}
                     <a class="main" href="api/templates/${encodeURIComponent(t.token)}/pdf">Szablon PDF</a>
                 </div>
             </div>`;
@@ -468,6 +539,201 @@ async function loadTemplates() {
 }
 
 loadTemplates();
+
+/** The product of one list row, in the side frame, turnable, with its actions above it. */
+function showModel(template) {
+    const token = encodeURIComponent(template.token);
+    const frame = el('heroFlag');
+    // `embed` keeps the scene's own legend and the pouf's shape buttons, and lets the customer turn it.
+    // Eager first: on a phone the lazy frame is off screen, and a deferred load of the hero flag
+    // landed over the product that was asked for (seen once at 375 px, 2026-11-20).
+    frame.loading = 'eager';
+    frame.src = `model/${token}?embed=1`;
+    frame.removeAttribute('aria-hidden');
+    frame.removeAttribute('tabindex');
+    frame.title = `${template.name} w 3D`;
+    frame.parentElement.classList.add('live');
+    el('modelName').textContent = template.name;
+    el('modelPdf').href = `api/templates/${token}/pdf`;
+    el('modelDesign').href = `projekt/${token}`;
+    shownTemplate = template;
+    const twoSided = template.sides > 1;
+    labelUploads();
+    el('modelUploadBack').hidden = !twoSided;
+    el('modelTwoSided').hidden = !twoSided;
+    worn = {};
+    showWorn();
+    modelStatus('');
+    el('modelBar').hidden = false;
+    if (window.matchMedia('(max-width: 1100px)').matches) el('modelBar').scrollIntoView({ behavior: 'smooth' });
+}
+
+/* „Pełny ekran" enlarges the frame that is already dressed: a new tab would be a fresh scene with no
+   uploaded file, and the Fullscreen API is missing on iPhone Safari. */
+function showFull(full) {
+    el('heroFlag').classList.toggle('full', full);
+    el('modelFullClose').hidden = !full;
+    document.documentElement.style.overflow = full ? 'hidden' : '';
+    el(full ? 'modelFullClose' : 'modelFull').focus();
+}
+el('modelGlb').addEventListener('click', () => window.PrepressModelDownload(
+    el('heroFlag'), el('modelGlb'), worn.front || shownTemplate.name, (text) => modelStatus(text, true)));
+el('modelFull').addEventListener('click', () => showFull(true));
+el('modelFullClose').addEventListener('click', () => showFull(false));
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !el('modelFullClose').hidden) showFull(false);
+});
+
+const SIDE_NAMES = { front: 'Przód', back: 'Tył' };
+const uploadButtons = [el('modelUpload'), el('modelUploadBack')];
+let shownTemplate = null;                           // the product in the side frame
+let uploadSide = 'front';                           // the slot the open file picker fills
+let worn = {};                                      // side -> the name of the file the model wears there
+for (const button of uploadButtons) {
+    button.addEventListener('click', () => { uploadSide = button.dataset.side; el('modelFile').click(); });
+}
+
+/** The upload buttons' resting labels, which depend on the shown product and are overwritten while busy. */
+function labelUploads() {
+    el('modelUpload').textContent = shownTemplate.sides > 1 ? 'Wgraj przód' : 'Wgraj wypełniony szablon';
+    el('modelUploadBack').textContent = 'Wgraj tył';
+}
+
+/** One row per dressed side: its file and „Usuń", which puts the template sheet back on that side. */
+function showWorn() {
+    const list = el('modelWorn');
+    list.replaceChildren(...Object.keys(SIDE_NAMES).filter((side) => worn[side]).map((side) => {
+        const row = document.createElement('li'), name = document.createElement('span');
+        const remove = document.createElement('button');
+        name.textContent = `${SIDE_NAMES[side]}: ${worn[side]}`;
+        remove.type = 'button';
+        remove.textContent = 'Usuń';
+        remove.setAttribute('aria-label', `Usuń ${SIDE_NAMES[side].toLowerCase()}: ${worn[side]}`);
+        remove.addEventListener('click', () => {
+            el('heroFlag').contentWindow.postMessage({ clear: side }, window.location.origin);
+            delete worn[side];
+            showWorn();
+            modelStatus('');
+            // The pressed button is gone with its row; focus goes to the slot it emptied.
+            uploadButtons.find((one) => one.dataset.side === side).focus();
+        });
+        row.append(name, remove);
+        return row;
+    }));
+    list.hidden = !list.children.length;
+}
+
+function modelStatus(text, bad) {
+    const box = el('modelStatus');
+    box.hidden = !text;
+    box.className = bad ? 'err' : 'hint';
+    box.textContent = text;
+}
+
+el('modelFile').addEventListener('change', async () => {
+    const file = el('modelFile').files[0];
+    el('modelFile').value = '';                     // the same file again must fire `change` again
+    if (!file) return;
+    const side = uploadSide, template = shownTemplate;
+    const button = uploadButtons.find((one) => one.dataset.side === side);
+    const say = (text) => { button.textContent = text; };
+    for (const one of uploadButtons) one.disabled = true;
+    modelStatus('');
+    try {
+        const pictures = /\.(png|jpe?g)$/i.test(file.name) ? { [side]: await readPicture(file, say) }
+            : /\.(pdf|tiff?)$/i.test(file.name) ? await drawOnServer(file, side, say)
+            : null;
+        if (!pictures) return modelStatus('Ten plik nie jest PDF, TIFF, PNG ani JPG.', true);
+        // The scene sends no answer, so each picture is decoded here first: „nałożony" must be true.
+        for (const picture of Object.values(pictures)) await decodes(picture);
+        // Another product was opened while this file was drawn: its picture belongs to neither.
+        if (shownTemplate !== template) return;
+        el('heroFlag').contentWindow.postMessage(
+            { artwork: pictures.front, artworkBack: pictures.back }, window.location.origin);
+        for (const dressed of Object.keys(pictures)) worn[dressed] = file.name;
+        showWorn();
+        modelStatus(`Projekt nałożony: ${file.name}${pictures.front && pictures.back ? ' (przód i tył)' : ''}.`);
+    } catch (error) {
+        if (shownTemplate === template) modelStatus(error.message, true);
+    } finally {
+        for (const one of uploadButtons) one.disabled = false;
+        labelUploads();
+    }
+});
+
+function readPicture(file, say) {
+    say('Wczytuję…');
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Nie udało się odczytać pliku.'));
+        reader.readAsDataURL(file);
+    });
+}
+
+function decodes(url) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = resolve;
+        image.onerror = () => reject(new Error('Nie udało się odczytać obrazu z tego pliku.'));
+        image.src = url;
+    });
+}
+
+/** A PDF or TIFF drawn by the checker (/api/check) against the shown template, as { side: picture }.
+ *  Given as the front, page 1 is the front and page 2 of the same held upload the back; given as
+ *  the back, page 1 is the back. */
+async function drawOnServer(file, side, say) {
+    // Asked before the upload: a 57 MB file sent only to be answered 401 wastes a minute.
+    if (GATED && !authHeaders().Authorization) {
+        goToLogin();
+        throw new Error('Zaloguj się, żeby wgrać PDF lub TIFF.');
+    }
+    const first = new FormData();
+    first.append('file', file);
+    first.append('template', shownTemplate.token);
+    if (side === 'back') first.append('side', 'back');
+    const checked = await postForm('api/check', first, say);
+    const pictures = { [side]: pagePicture(checked) };
+    // A one-sided product has no back to wear, so its second page is not drawn.
+    if (side === 'front' && shownTemplate.sides > 1 && checked.page_count > 1 && checked.token) {
+        say('Rysuję tył…');
+        const second = new FormData();
+        second.append('template', shownTemplate.token);
+        second.append('page', '1');
+        second.append('side', 'back');
+        pictures.back = pagePicture(await postForm(`api/recheck/${encodeURIComponent(checked.token)}`, second));
+    }
+    return pictures;
+}
+
+function pagePicture(checked) {
+    if (!checked.preview_png) throw new Error(checked.error || 'Nie udało się narysować tego pliku.');
+    return `data:image/png;base64,${checked.preview_png}`;
+}
+
+/** XMLHttpRequest, not fetch: only it reports how much of a large file has gone up. */
+function postForm(path, body, say = () => {}) {
+    return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('POST', path);
+        for (const [name, value] of Object.entries(authHeaders())) request.setRequestHeader(name, value);
+        request.upload.onprogress = (event) => {
+            if (event.lengthComputable) say(`Wysyłam ${Math.round(event.loaded / event.total * 100)}%`);
+        };
+        request.upload.onload = () => say('Sprawdzam plik…');
+        request.onerror = () => reject(new Error('Brak połączenia z serwerem.'));
+        request.onload = () => {
+            if (request.status === 401) { goToLogin(); return reject(new Error('Zaloguj się, żeby wgrać plik.')); }
+            let data = null;
+            try { data = JSON.parse(request.responseText); } catch (_) { /* a proxy's HTML error page */ }
+            if (data && (request.status < 400 || data.error)) return resolve(data);
+            reject(new Error(request.status === 413 ? 'Plik jest za duży na wgranie tą drogą.'
+                : `Serwer odpowiedział błędem (${request.status}). Spróbuj ponownie.`));
+        };
+        request.send(body);
+    });
+}
 
 /* The hero flag: the first saved template, shown in the scene's decoration mode. Pointed at only
    after the list loads, so the page never asks for a token that does not exist — and skipped
@@ -478,6 +744,7 @@ async function loadHeroFlag() {
         if (!templates.length) return;
         const pick = templates.find((t) => /Play A/i.test(t.name || '')) || templates[0];
         const frame = document.getElementById('heroFlag');
+        if (frame.parentElement.classList.contains('live')) return;   // a product was picked meanwhile
         dressHero(frame);
         frame.src = `model/${encodeURIComponent(pick.token)}?bare=1`;
     } catch (e) {

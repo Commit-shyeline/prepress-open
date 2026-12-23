@@ -90,10 +90,514 @@ def test_an_unreadable_file_is_an_answer_not_a_crash():
 
 def test_the_filename_rules_read_the_name_only():
     assert structure.filename_facts("baner-800x2000mm.pdf") == {
-        "extension": "pdf", "has_diacritics": False, "extra_dots": False,
+        "extension": "pdf", "has_diacritics": False, "extra_dots": False, "has_spaces": False,
         "named_size_mm": [800.0, 2000.0], "named_unit_stated": True}
     assert structure.filename_facts("ulotka.wersja2.pdf")["extra_dots"] is True
     assert structure.filename_facts("łąka.pdf")["has_diacritics"] is True
+
+
+def test_letters_without_a_decomposition_count_as_diacritics():
+    """`ł` has no combining form, so only the non-ASCII-letter half sees it."""
+    for name in ("biały.pdf", "Łódź.pdf", "ą.pdf"):      # the last one is already decomposed
+        assert structure.filename_facts(name)["has_diacritics"] is True, name
+    for name in ("800×2000.pdf", "baner_800x2000.pdf"):         # × is not a letter
+        assert structure.filename_facts(name)["has_diacritics"] is False, name
+
+
+def _separation_facts(*names):
+    def draw(pdf):
+        for index, name in enumerate(names):
+            pdf.setFillColor(CMYKColorSep(0, 0, 0, 1, spotName=name))
+            pdf.rect(10 + index * 30, 20, 20, 20, stroke=0, fill=1)
+    return _facts(_pdf(draw))
+
+
+def test_white_ink_is_a_special_ink_and_never_a_pantone_to_convert():
+    facts = _separation_facts("White")
+    assert structure.ink_spots(["White"]) == []
+    assert rules.check_spot_inks(facts) is None
+    finding = rules.check_special_inks(facts)
+    assert finding["code"] == "check.special_inks.found" and finding["level"] == "info"
+    assert finding["values"] == {"inks": "White"}
+    ids = {f["id"] for f in rules.run(facts, _expected(), BANNER)}
+    assert "special_inks" in ids and "spot_inks" not in ids
+
+
+def test_a_pantone_is_still_converted_and_black_and_cut_white_are_neither():
+    pantone = _separation_facts("PANTONE 711 C")
+    assert rules.check_spot_inks(pantone)["code"] == "check.spot_inks.found"
+    assert rules.check_special_inks(pantone) is None
+    for name in ("Black", "Cut White"):                         # "lack" must not match; technical wins
+        facts = _separation_facts(name)
+        assert rules.check_spot_inks(facts) is None, name
+        assert rules.check_special_inks(facts) is None, name
+
+
+def test_special_inks_say_not_applicable_for_a_raster():
+    from prepress import raster
+    assert raster.facts(b"not an image", "a.png")["special_inks"] is None
+    assert rules.check_special_inks({"special_inks": None}) is None
+
+
+# ── Tier A of docs/plan-check-elements.md: seven checks on data we already read ──
+
+def _image_bytes(mode, image_format, size=(40, 20)):
+    from PIL import Image
+    holder = io.BytesIO()
+    Image.new(mode, size).save(holder, format=image_format)
+    return holder.getvalue()
+
+
+def _raster_facts(mode, image_format, filename="a.png"):
+    from prepress import raster
+    return raster.facts(_image_bytes(mode, image_format), filename)
+
+
+def _with_page_edit(pdf_bytes, edit):
+    import pikepdf
+    with pikepdf.open(io.BytesIO(pdf_bytes)) as pdf:
+        edit(pdf, pdf.pages[0].obj)
+        saved = io.BytesIO()
+        pdf.save(saved)
+    return saved.getvalue()
+
+
+def _boxed_facts(pdf_bytes, filename="plik.pdf"):
+    return dict(_facts(pdf_bytes, filename), declared_boxes_mm=identify.declared_boxes_mm(pdf_bytes))
+
+
+def _crop_inside_media(pdf, page):
+    import pikepdf
+    page[pikepdf.Name.CropBox] = pikepdf.Array([20, 20, 180, 180])
+
+
+def _crop_equal_to_media(pdf, page):
+    import pikepdf
+    page[pikepdf.Name.CropBox] = page.MediaBox
+
+
+def test_a_crop_box_smaller_than_the_media_box_is_said_at_full_size():
+    facts = _boxed_facts(_with_page_edit(_pdf(lambda pdf: None), _crop_inside_media))
+    finding = rules.check_page_boxes(facts, _expected())
+    assert finding["code"] == "check.page_boxes.crop_differs" and finding["level"] == "info"
+    assert finding["values"] == {"crop_w": "56", "crop_h": "56", "media_w": "71", "media_h": "71"}
+
+
+def test_a_crop_box_equal_to_the_media_box_or_absent_says_nothing():
+    assert rules.check_page_boxes(_boxed_facts(_pdf(lambda pdf: None)), _expected()) is None
+    equal = _boxed_facts(_with_page_edit(_pdf(lambda pdf: None), _crop_equal_to_media))
+    assert "cropbox" in equal["declared_boxes_mm"]
+    assert rules.check_page_boxes(equal, _expected()) is None
+    assert rules.check_page_boxes({"declared_boxes_mm": {}}, _expected()) is None
+
+
+def test_a_grey_only_file_is_told_it_prints_black_only():
+    for facts in (_raster_facts("L", "TIFF", "a.tif"), {"colour_spaces": ["ICCBased(Gray)"]}):
+        finding = rules.check_colour_mode(facts, material=BANNER)
+        assert finding["code"] == "check.colour_mode.gray" and finding["level"] == "info"
+
+
+def test_a_pdf_with_only_a_grey_image_reads_as_grey():
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+
+    def draw(pdf):
+        pdf.drawImage(ImageReader(Image.new("L", (20, 20), 90)), 10, 10, width=50, height=50)
+
+    facts = _facts(_pdf(draw))
+    assert facts["colour_spaces"] == ["DeviceGray"]
+    assert rules.check_colour_mode(facts, material=BANNER)["code"] == "check.colour_mode.gray"
+
+
+def test_grey_beside_colour_or_on_a_material_that_does_not_ask_for_cmyk_is_silent():
+    mixed = {"colour_spaces": ["DeviceGray", "DeviceCMYK"]}
+    assert rules.check_colour_mode(mixed, material=BANNER)["code"] == "check.colour_mode.ok"
+    assert rules.check_colour_mode({"colour_spaces": ["DeviceGray", "DeviceRGB"]},
+                                   material=BANNER)["code"] == "check.colour_mode.rgb"
+    assert rules.check_colour_mode(_raster_facts("L", "TIFF"), material=ANY_COLOUR) is None
+    assert rules.check_colour_mode(_raster_facts("CMYK", "TIFF"), material=BANNER)["level"] == "green"
+
+
+def test_an_indexed_colour_png_is_told_its_palette_is_limited():
+    finding = rules.check_palette(_raster_facts("P", "PNG"))
+    assert finding["code"] == "check.palette.found" and finding["level"] == "info"
+
+
+def test_palette_stays_silent_for_full_colour_greyscale_line_art_and_every_pdf():
+    for mode in ("RGB", "CMYK", "L", "1"):
+        assert rules.check_palette(_raster_facts(mode, "TIFF")) is None, mode
+    assert rules.check_palette(_facts(_pdf(lambda pdf: None))) is None
+
+
+def test_a_name_with_spaces_is_told_so_only_when_nothing_worse_is_wrong_with_it():
+    assert structure.filename_facts("baner 800x2000.pdf")["has_spaces"] is True
+    finding = rules.check_filename(structure.filename_facts("baner 800x2000.pdf"))
+    assert finding["code"] == "check.filename.spaces" and finding["level"] == "info"
+    both = structure.filename_facts("baner łódź.pdf")
+    assert rules.check_filename(both)["code"] == "check.filename.diacritics"
+    for name in ("baner_800x2000.pdf", ""):
+        assert rules.check_filename(structure.filename_facts(name)) is None, name
+
+
+def test_an_extension_that_disagrees_with_the_bytes_is_amber():
+    cases = [(_raster_facts("RGB", "PNG", "photo.jpg"), "jpg", "PNG"),
+             (_raster_facts("RGB", "JPEG", "photo.png"), "png", "JPEG"),
+             (_facts(_pdf(lambda pdf: None), "logo.png"), "png", "PDF")]
+    for facts, extension, content in cases:
+        finding = rules.check_extension(facts)
+        assert finding["code"] == "check.extension.mismatch" and finding["level"] == "amber"
+        assert finding["values"] == {"extension": extension, "format": content}
+
+
+def test_an_extension_that_fits_the_bytes_is_silent():
+    honest = [_raster_facts("RGB", "JPEG", name) for name in ("a.jpg", "a.JPG", "a.jpeg")]
+    honest += [_raster_facts("RGB", "TIFF", name) for name in ("a.tif", "a.tiff")]
+    honest += [_raster_facts("RGB", "PNG", "a.png"), _raster_facts("RGB", "PNG", "no_extension")]
+    honest += [_facts(_pdf(lambda pdf: None), name) for name in ("a.pdf", "a.ai", "a")]
+    for facts in honest:
+        assert rules.check_extension(facts) is None, facts["extension"]
+    assert "psd" in structure.extensions_for("PSD")
+
+
+def test_a_phone_photo_that_pillow_calls_mpo_may_keep_its_jpg_extension():
+    from PIL import Image
+
+    from prepress import raster
+    holder = io.BytesIO()
+    Image.new("RGB", (40, 20)).save(holder, format="MPO", save_all=True,
+                                    append_images=[Image.new("RGB", (40, 20), "white")])
+    facts = raster.facts(holder.getvalue(), "IMG_0001.jpg")
+    assert facts["content_format"] == "MPO"
+    assert rules.check_extension(facts) is None
+
+
+def _pdf_with_separation(colorant):
+    import pikepdf
+
+    def edit(pdf, page):
+        tint = pdf.make_indirect(pikepdf.Dictionary(FunctionType=2, Domain=[0, 1], N=1,
+                                                    C0=[0, 0, 0, 0], C1=[1, 1, 1, 1]))
+        space = pikepdf.Array([pikepdf.Name.Separation, pikepdf.Name("/" + colorant),
+                               pikepdf.Name.DeviceCMYK, tint])
+        page[pikepdf.Name.Resources] = pikepdf.Dictionary(
+            ColorSpace=pikepdf.Dictionary(CS0=space))
+    return _with_page_edit(_pdf(lambda pdf: None), edit)
+
+
+def test_the_registration_separation_is_found_and_is_not_a_spot_ink():
+    facts = _facts(_pdf_with_separation("All"))
+    finding = rules.check_registration_colour(facts)
+    assert finding["code"] == "check.registration_colour.found" and finding["level"] == "info"
+    assert facts["spot_names"] == []
+
+
+def test_registration_stays_silent_without_it_for_a_named_spot_and_for_a_raster():
+    assert rules.check_registration_colour(_facts(_pdf_with_separation("Cut"))) is None
+    assert rules.check_registration_colour(_facts(_pdf(lambda pdf: None))) is None
+    raster_facts = _raster_facts("RGB", "PNG")
+    assert raster_facts["uses_registration"] is None
+    assert rules.check_registration_colour(raster_facts) is None
+
+
+def test_our_own_output_fires_none_of_the_new_checks():
+    """The sheet the app generates, and a sheet built from a template, read back as a customer's
+    return: neither may trip a Tier A rule, or the tool scolds its own work."""
+    from prepress import from_template, shape
+    square = {"start": (50.0, 50.0), "closed": True,
+              "segments": [("l", (450.0, 50.0)), ("l", (450.0, 450.0)),
+                           ("l", (50.0, 450.0)), ("l", (50.0, 50.0))]}
+    template = {"token": "t1", "name": "Szablon testowy", "page_mm": [500.0, 500.0],
+                "outlines": [dict(shape.serialise(square), type="cut", safe_base=True)],
+                "bleed_mm": 0.0, "safe_mm": 40.0}
+    sheets = (("szablon.pdf", generate.build_pdf([item.resolve(BANNER, 1000, 2000)])),
+              ("arkusz.pdf", from_template.build_pdf(template)))
+    new_checks = {"page_boxes", "palette", "registration_colour", "extension", "layers", "encryption",
+                  "orientation", "annotations", "transparency", "pdf_version", "output_intent",
+                  "bit_depth"}
+    for filename, pdf_bytes in sheets:
+        findings = rules.run(_boxed_facts(pdf_bytes, filename), _expected(), BANNER)
+        assert {f["id"] for f in findings} & new_checks == set(), filename
+        assert "check.colour_mode.gray" not in {f["code"] for f in findings}, filename
+        assert not {"check.fonts.not_embedded", "check.page_boxes.not_nested"} & {
+            f["code"] for f in findings}, filename
+        assert "check.filename.spaces" not in {f["code"] for f in findings}, filename
+
+
+# ── Tier B of docs/plan-check-elements.md: ten checks on the file's own structure ──
+
+def _text_pdf():
+    return _pdf(lambda pdf: pdf.drawString(20, 100, "x"))
+
+
+def _unembed_font(pdf, page):
+    import pikepdf
+    for font in page.Resources.Font.values():
+        font.BaseFont, font.Subtype = pikepdf.Name.Arial, pikepdf.Name.TrueType
+
+
+def _with_layer(on_by_default=True, print_state=None):
+    import pikepdf
+
+    def edit(pdf, page):
+        layer = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name="Spód"))
+        if print_state:
+            layer.Usage = pikepdf.Dictionary(
+                Print=pikepdf.Dictionary(PrintState=pikepdf.Name("/" + print_state)))
+        config = pikepdf.Dictionary(OFF=pikepdf.Array([] if on_by_default else [layer]))
+        pdf.Root.OCProperties = pikepdf.Dictionary(OCGs=pikepdf.Array([layer]), D=config)
+    return _with_page_edit(_pdf(lambda pdf: None), edit)
+
+
+def _encrypted(print_highres):
+    import pikepdf
+    with pikepdf.open(io.BytesIO(_pdf(lambda pdf: None))) as pdf:
+        saved = io.BytesIO()
+        pdf.save(saved, encryption=pikepdf.Encryption(
+            owner="owner", user="", allow=pikepdf.Permissions(print_highres=print_highres)))
+    return saved.getvalue()
+
+
+def _with_rotate(degrees):
+    import pikepdf
+    return _with_page_edit(_pdf(lambda pdf: None),
+                           lambda pdf, page: setattr(page, "Rotate", pikepdf.Integer(degrees)))
+
+
+def _with_annotation(subtype):
+    import pikepdf
+    return _with_page_edit(_pdf(lambda pdf: None), lambda pdf, page: setattr(
+        page, "Annots", pikepdf.Array([pdf.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot, Subtype=pikepdf.Name("/" + subtype), Rect=[0, 0, 10, 10]))])))
+
+
+def _with_boxes(**boxes):
+    import pikepdf
+
+    def edit(pdf, page):
+        for name, rect in boxes.items():
+            page[pikepdf.Name("/" + name)] = pikepdf.Array(rect)
+    return _with_page_edit(_pdf(lambda pdf: None), edit)
+
+
+def _saved_as(pdf_bytes, **options):
+    import pikepdf
+    with pikepdf.open(io.BytesIO(pdf_bytes)) as pdf:
+        saved = io.BytesIO()
+        pdf.save(saved, **options)
+    return saved.getvalue()
+
+
+def _with_output_intent(condition):
+    import pikepdf
+    return _with_page_edit(_pdf(lambda pdf: None), lambda pdf, page: setattr(
+        pdf.Root, "OutputIntents", pikepdf.Array([pdf.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.OutputIntent, S=pikepdf.Name.GTS_PDFX,
+            OutputConditionIdentifier=condition))])))
+
+
+def _with_sixteen_bit_image():
+    import pikepdf
+
+    def edit(pdf, page):
+        image = pdf.make_stream(bytes(4 * 4 * 2 * 3))
+        image.Type, image.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+        image.Width, image.Height, image.BitsPerComponent = 4, 4, 16
+        image.ColorSpace = pikepdf.Name.DeviceRGB
+        page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=image))
+    return _with_page_edit(_pdf(lambda pdf: None), edit)
+
+
+def _boxed_tier_b_facts(pdf_bytes):
+    rects = identify.declared_box_rects_mm(pdf_bytes, 0)
+    return dict(_facts(pdf_bytes), declared_boxes_rect_mm=rects,
+                declared_boxes_mm=identify.box_sizes_mm(rects),
+                **identify.judged_page_facts(pdf_bytes, 0))
+
+
+def test_b1_a_font_missing_from_the_file_is_amber_and_a_standard_or_embedded_one_is_not():
+    facts = _facts(_with_page_edit(_text_pdf(), _unembed_font))
+    finding = rules.check_fonts_converted(facts)
+    assert finding["code"] == "check.fonts.not_embedded" and finding["level"] == "amber"
+    assert "Arial" in finding["values"]["fonts"]
+    assert _facts(_text_pdf())["fonts_not_embedded"] == []          # Helvetica: one of the 14
+    assert rules.check_fonts_converted(_facts(_text_pdf()))["code"] == "check.fonts.present"
+    assert _raster_facts("RGB", "PNG")["fonts_not_embedded"] is None
+
+
+def test_b2_a_layer_switched_off_or_not_printing_is_amber_and_a_live_one_is_silent():
+    hidden = rules.check_layers(_facts(_with_layer(on_by_default=False)))
+    assert hidden["code"] == "check.layers.hidden" and hidden["level"] == "amber"
+    assert hidden["values"] == {"layers": "Spód"}
+    silent_print = rules.check_layers(_facts(_with_layer(print_state="OFF")))
+    assert silent_print["code"] == "check.layers.non_printing" and silent_print["level"] == "amber"
+    assert rules.check_layers(_facts(_with_layer())) is None
+    assert rules.check_layers(_facts(_pdf(lambda pdf: None))) is None
+    assert rules.check_layers(_raster_facts("RGB", "PNG")) is None
+
+
+def test_b3_a_file_that_forbids_printing_is_amber_and_a_plain_one_is_silent():
+    restricted = _facts(_encrypted(print_highres=False))
+    assert restricted["encryption"] == "restricted"
+    finding = rules.check_encryption(restricted)
+    assert finding["code"] == "check.encryption.restricted" and finding["level"] == "amber"
+    allowed = rules.check_encryption(_facts(_encrypted(print_highres=True)))
+    assert allowed["code"] == "check.encryption.on" and allowed["level"] == "info"
+    assert rules.check_encryption(_facts(_pdf(lambda pdf: None))) is None
+    assert rules.check_encryption(_raster_facts("RGB", "PNG")) is None
+
+
+def test_b4_a_rotation_held_as_a_flag_is_reported_and_an_upright_page_is_silent():
+    from PIL import Image
+    from prepress import raster
+    pdf_finding = rules.check_orientation(identify.judged_page_facts(_with_rotate(90), 0))
+    assert pdf_finding["code"] == "check.orientation.pdf_rotate" and pdf_finding["level"] == "info"
+    assert pdf_finding["values"] == {"degrees": 90}
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    holder = io.BytesIO()
+    Image.new("RGB", (40, 20)).save(holder, format="JPEG", exif=exif)
+    exif_finding = rules.check_orientation(raster.facts(holder.getvalue(), "a.jpg"))
+    assert exif_finding["code"] == "check.orientation.exif" and exif_finding["level"] == "amber"
+    for upright in (_with_rotate(0), _with_rotate(360), _pdf(lambda pdf: None)):
+        assert rules.check_orientation(identify.judged_page_facts(upright, 0)) is None
+    assert rules.check_orientation(_raster_facts("RGB", "JPEG", "a.jpg")) is None
+
+
+@pytest.mark.parametrize("orientation,fires", [(None, False), (0, False), (1, False), (9, False),
+                                               (2, True), (3, True), (4, True), (5, True),
+                                               (6, True), (7, True), (8, True)])
+def test_b4_only_a_real_exif_turn_or_mirror_is_reported(orientation, fires):
+    finding = rules.check_orientation({"exif_orientation": orientation})
+    assert (finding is not None) == fires
+    if fires:
+        assert finding["code"] == "check.orientation.exif" and finding["level"] == "amber"
+
+
+# The transpose that UNDOES each EXIF orientation: how a camera stores a frame a viewer shows
+# upright. 6 and 8 undo each other; every other one is its own inverse.
+def _stored_from_shown(orientation):
+    from PIL import Image
+    return {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+            4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+            6: Image.Transpose.ROTATE_90, 7: Image.Transpose.TRANSVERSE,
+            8: Image.Transpose.ROTATE_270}.get(orientation)
+
+
+def _exif_raster(shown, orientation, dpi=(254, 254), image_format="PNG"):
+    """`shown` stored as a camera would under `orientation` — checked against Pillow's own reading
+    of the tag, so the fixture cannot share a mistake with the code under test. A TIFF carries the
+    tag in its own IFD, and Pillow turns a TIFF itself while decoding — a different path."""
+    from PIL import Image, ImageOps
+    method = _stored_from_shown(orientation)
+    stored = shown if method is None else shown.transpose(method)
+    kwargs = {"dpi": dpi}
+    if orientation is not None and image_format == "TIFF":
+        kwargs["tiffinfo"] = {0x0112: orientation}
+    elif orientation is not None:
+        exif = Image.Exif()
+        exif[0x0112] = orientation
+        kwargs["exif"] = exif
+    holder = io.BytesIO()
+    stored.save(holder, format=image_format, **kwargs)
+    with Image.open(io.BytesIO(holder.getvalue())) as reread:
+        assert ImageOps.exif_transpose(reread).tobytes() == shown.tobytes()
+    return holder.getvalue()
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "TIFF"])
+@pytest.mark.parametrize("orientation", [None, 1, 2, 3, 4, 5, 6, 7, 8])
+def test_b4_every_exif_orientation_is_measured_as_shown(orientation, image_format):
+    """Turned or mirrored, the size, the measured pixels and the preview are the frame a viewer
+    shows: 30 × 20 px at 10 px/mm, a red corner top-left."""
+    from PIL import Image
+    from prepress import raster
+    shown = Image.new("RGB", (30, 20), (20, 30, 120))
+    shown.paste((230, 20, 20), (0, 0, 5, 5))
+    data = _exif_raster(shown, orientation, image_format=image_format)
+    assert tuple(round(v, 6) for v in raster.page_mm(data)) == (3.0, 2.0)
+    array, px_per_mm, dpi = raster.render_array(data, 0, (3.0, 2.0), 10.0, 4000)
+    assert array.shape == (20, 30, 3) and px_per_mm == 10.0 and dpi == 254.0
+    assert tuple(array[0, 0]) == (230, 20, 20) and tuple(array[-1, -1]) == (20, 30, 120)
+    with Image.open(io.BytesIO(raster.preview_png(data))) as preview:
+        assert preview.size == (30, 20) and preview.getpixel((0, 0))[:3] == (230, 20, 20)
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "TIFF"])
+def test_b4_a_quarter_turn_swaps_the_dpi_tag_with_the_axes(image_format):
+    """The DPI tag belongs to the STORED axes: 254 across, 127 down, turned, is 127 across."""
+    from PIL import Image
+    from prepress import raster
+    data = _exif_raster(Image.new("RGB", (20, 30)), 6, dpi=(254, 127),     # stored 30 × 20 px
+                        image_format=image_format)
+    assert tuple(round(v, 6) for v in raster.page_mm(data)) == (4.0, 3.0)
+
+
+@pytest.mark.parametrize("orientation", [None, 1])
+def test_b4_an_upright_raster_is_measured_exactly_as_before(orientation):
+    """The pipeline that ran before orientation was read: convert, box-resample, nothing else."""
+    import numpy
+    from PIL import Image
+    from prepress import raster
+    shown = Image.radial_gradient("L").convert("RGB").resize((300, 200))
+    data = _exif_raster(shown, orientation)
+    array, _, _ = raster.render_array(data, 0, (30.0, 20.0), 2.0, 4000)
+    assert numpy.array_equal(array, numpy.asarray(shown.resize((60, 40), Image.Resampling.BOX)))
+
+
+def test_b5_a_comment_is_found_and_a_link_or_an_empty_page_is_not():
+    found = rules.check_annotations(identify.judged_page_facts(_with_annotation("FreeText"), 0))
+    assert found["code"] == "check.annotations.found" and found["level"] == "info"
+    assert rules.check_annotations(identify.judged_page_facts(_with_annotation("Link"), 0)) is None
+    assert rules.check_annotations(identify.judged_page_facts(_pdf(lambda pdf: None), 0)) is None
+
+
+def test_b6_declared_transparency_is_found_and_an_opaque_page_is_silent():
+    def translucent(pdf):
+        pdf.setFillAlpha(0.5)
+        pdf.rect(10, 10, 50, 50, fill=1)
+
+    finding = rules.check_transparency(_facts(_pdf(translucent)))
+    assert finding["code"] == "check.transparency.found" and finding["level"] == "info"
+    assert rules.check_transparency(_facts(_pdf(lambda pdf: pdf.rect(10, 10, 50, 50, fill=1)))) is None
+    assert rules.check_transparency(_raster_facts("RGB", "PNG")) is None
+
+
+def test_b7_boxes_that_do_not_nest_are_amber_and_rounding_is_not():
+    off_the_sheet = _boxed_tier_b_facts(_with_boxes(TrimBox=[-50, 0, 150, 200]))
+    finding = rules.check_page_boxes(off_the_sheet, _expected())
+    assert finding["code"] == "check.page_boxes.not_nested" and finding["level"] == "amber"
+    rounding = _boxed_tier_b_facts(_with_boxes(TrimBox=[0.1, 0.1, 199.9, 199.9],
+                                               BleedBox=[-0.4, -0.4, 200.4, 200.4]))
+    assert rules.check_page_boxes(rounding, _expected()) is None
+    nested = _boxed_tier_b_facts(_with_boxes(BleedBox=[5, 5, 195, 195], TrimBox=[10, 10, 190, 190]))
+    assert rules.check_page_boxes(nested, _expected()) is None
+    assert rules.check_page_boxes({"declared_boxes_rect_mm": {}}, _expected()) is None
+
+
+def test_b8_pdf_two_is_told_and_one_seven_is_silent():
+    two = rules.check_pdf_version(_facts(_saved_as(_pdf(lambda pdf: None), force_version="2.0")))
+    assert two["code"] == "check.pdf_version.v2" and two["values"] == {"version": "2.0"}
+    assert two["level"] == "info"
+    assert rules.check_pdf_version(_facts(_pdf(lambda pdf: None))) is None
+    assert rules.check_pdf_version(_raster_facts("RGB", "PNG")) is None
+
+
+def test_b9_a_declared_print_condition_is_named_and_no_intent_is_silent():
+    finding = rules.check_output_intent(_facts(_with_output_intent("FOGRA39")))
+    assert finding["code"] == "check.output_intent.declared" and finding["level"] == "info"
+    assert finding["values"] == {"condition": "FOGRA39"}
+    assert rules.check_output_intent(_facts(_pdf(lambda pdf: None))) is None
+    assert rules.check_output_intent(_raster_facts("RGB", "PNG")) is None
+
+
+def test_b10_sixteen_bits_per_channel_is_told_for_a_tiff_and_a_pdf_image():
+    tiff = _raster_facts("I;16", "TIFF", "a.tif")
+    assert tiff["sixteen_bit"] is True
+    finding = rules.check_bit_depth(tiff)
+    assert finding["code"] == "check.bit_depth.sixteen" and finding["level"] == "info"
+    assert rules.check_bit_depth(_facts(_with_sixteen_bit_image())) is not None
+    assert rules.check_bit_depth(_raster_facts("RGB", "TIFF", "a.tif")) is None
+    assert rules.check_bit_depth(_facts(_pdf(lambda pdf: None))) is None
 
 
 # ── Where the rasters land, and at what resolution ──────────────────────────
@@ -340,6 +844,19 @@ def test_every_rule_label_points_at_a_message_that_exists():
         assert code.startswith(f"check.{rule_id}."), (rule_id, code)
 
 
+def test_every_rule_sits_under_exactly_one_of_the_four_panel_headings():
+    """A new rule that forgets its heading would land in the panel ungrouped."""
+    assert set(rules.RULE_GROUPS) == set(rules.RULE_IDS)
+    assert set(rules.RULE_GROUPS.values()) == {"size", "colour", "file", "name"}
+    assert rules.RULE_GROUPS["special_inks"] == "colour"
+    tier_a = ("page_boxes", "palette", "registration_colour", "extension")
+    assert [rules.RULE_GROUPS[rule] for rule in tier_a] == ["size", "colour", "colour", "name"]
+    tier_b = ("layers", "encryption", "orientation", "annotations", "transparency", "pdf_version",
+              "output_intent", "bit_depth")
+    assert [rules.RULE_GROUPS[rule] for rule in tier_b] == [
+        "file", "file", "file", "file", "colour", "file", "colour", "file"]
+
+
 def test_a_label_elides_its_numbers_instead_of_showing_the_template():
     """A control labelled `… {dpi} DPI` is a template leaking into the interface."""
     assert messages.render_label("check.resolution.low") == "Rozdzielczość za niska: … DPI"
@@ -359,21 +876,45 @@ def test_no_check_message_is_keyed_on_a_rule_that_does_not_exist():
         assert code.split(".")[1] in known, code
 
 
+def test_every_how_to_fix_line_belongs_to_a_finding_and_reaches_it():
+    """A `.fix` text keyed on a code no rule speaks would never show; and the ones that are keyed
+    right must arrive on the finding with their numbers filled in."""
+    for code in messages.CHECK_FIXES:
+        assert code.removesuffix(".fix") in messages.CHECK_MESSAGES, code
+    findings = rules.run(_every_rule_facts(), _expected(), STICKER)
+    fixes = {f["code"]: f["fix"] for f in findings}
+    assert fixes["check.resolution.low"].startswith("Podmień obraz na większy")
+    assert not any("{" in fix for fix in fixes.values()), fixes
+    assert all("fix" in f for f in findings)
+
+
+def _every_rule_facts():
+    """Synthetic facts that make every rule speak at least once."""
+    return {"page_mm": (900, 1800), "fonts": ["X"], "shows_text": True,
+             "overprint": True, "pages": 4,
+             "has_diacritics": True, "colour_spaces": ["ICCBased(RGB)"],
+             "spot_names": ["PANTONE 711 C"], "special_inks": ["White"],
+             "producer": "Microsoft Word",
+             "blank_edges_mm": (9, 0, 0, 0), "safe_intrusion_mm": 4.0, "min_dpi": 20,
+             "guides_present": True,
+             "declared_boxes_mm": {"trimbox": (980, 1980), "mediabox": (1000, 2000),
+                                   "cropbox": (900, 1900)},
+             "text_min_height_mm": 4.0, "named_size_mm": [800, 2000], "named_unit_stated": True,
+             "raster_alpha": True, "raster_mode": "P", "uses_registration": True,
+             "extension": "pdf", "content_format": "PNG",
+             "layers_hidden": ["Spód"], "encryption": "restricted", "page_rotate": 90,
+             "annotations_found": True, "transparency": True, "pdf_version": "2.0",
+             "output_intent": "FOGRA39", "sixteen_bit": True,
+             "die": {"colorant": "Cut", "origin_mm": (10, 10), "size_mm": (50, 50),
+                     "page_mm": (70, 70), "length_mm": 200, "contours": 1, "closed": True,
+                     "filled": True, "bare_perimeter": 0.5}}
+
+
 def test_every_rule_the_panel_offers_is_a_rule_that_runs():
     """RULE_IDS is what an admin's saved severities are keyed on, so a stale entry there is a control
     that silently does nothing."""
     assert len(rules.RULE_IDS) == len(rules.RULES)
-    facts = {"page_mm": (900, 1800), "fonts": ["X"], "shows_text": True,
-             "overprint": True, "pages": 4,
-             "has_diacritics": True, "colour_spaces": ["ICCBased(RGB)"],
-             "spot_names": ["PANTONE 711 C"], "producer": "Microsoft Word",
-             "blank_edges_mm": (9, 0, 0, 0), "safe_intrusion_mm": 4.0, "min_dpi": 20,
-             "guides_present": True, "declared_boxes_mm": {"trimbox": (980, 1980)},
-             "text_min_height_mm": 4.0, "named_size_mm": [800, 2000], "named_unit_stated": True,
-             "raster_alpha": True,
-             "die": {"colorant": "Cut", "origin_mm": (10, 10), "size_mm": (50, 50),
-                     "page_mm": (70, 70), "length_mm": 200, "contours": 1, "closed": True,
-                     "filled": True, "bare_perimeter": 0.5}}
+    facts = _every_rule_facts()
     produced = {f["id"] for f in rules.run(facts, _expected(), STICKER)}
     # The split rule only has something to say about a job too wide for the roll both ways round.
     huge = identify.stamped_geometry(generate.stamp_payload(item.resolve(BANNER, 6000, 7000)))
@@ -383,6 +924,149 @@ def test_every_rule_the_panel_offers_is_a_rule_that_runs():
     produced |= {f["id"] for f in rules.run({k: v for k, v in facts.items() if k != "die"},
                                             _expected(), STICKER)}
     assert set(rules.RULE_IDS) - produced == set(), set(rules.RULE_IDS) - produced
+
+
+# What `rules.run` gave on 2026-11-19, before per-material levels: (id, code, level), worst first.
+# Pinned so no later step can change a shop's verdicts by accident. "shop" = fonts off, colour red.
+GOLDEN_FINDINGS = {
+    ("STICKER", "none"): [
+        ("page_size", "check.page_size.wrong", "red"),
+        ("declared_trim", "check.declared_trim.wrong", "red"),
+        ("template_guides", "check.template_guides.present", "red"),
+        ("resolution", "check.resolution.low", "red"),
+        ("office_origin", "check.office_origin.office", "red"),
+        ("colour_mode", "check.colour_mode.rgb", "amber"),
+        ("spot_inks", "check.spot_inks.found", "amber"),
+        ("cut_path", "check.cut_path.missing", "amber"),
+        ("cut_geometry", "check.cut_geometry.filled", "amber"),
+        ("cut_margins", "check.cut_margins.tight", "amber"),
+        ("raster_flat", "check.raster_flat.layers", "amber"),
+        ("fonts", "check.fonts.present", "amber"),
+        ("overprint", "check.overprint.on", "amber"),
+        ("text_height", "check.text_height.small", "amber"),
+        ("filename", "check.filename.diacritics", "amber"),
+        ("extension", "check.extension.mismatch", "amber"),
+        ("layers", "check.layers.hidden", "amber"),
+        ("encryption", "check.encryption.restricted", "amber"),
+        ("page_boxes", "check.page_boxes.crop_differs", "info"),
+        ("special_inks", "check.special_inks.found", "info"),
+        ("palette", "check.palette.found", "info"),
+        ("registration_colour", "check.registration_colour.found", "info"),
+        ("page_count", "check.page_count.cut_work", "info"),
+        ("named_size", "check.named_size.differs", "info"),
+        ("orientation", "check.orientation.pdf_rotate", "info"),
+        ("annotations", "check.annotations.found", "info"),
+        ("transparency", "check.transparency.found", "info"),
+        ("pdf_version", "check.pdf_version.v2", "info"),
+        ("output_intent", "check.output_intent.declared", "info"),
+        ("bit_depth", "check.bit_depth.sixteen", "info"),
+    ],
+    ("STICKER", "shop"): [
+        ("page_size", "check.page_size.wrong", "red"),
+        ("declared_trim", "check.declared_trim.wrong", "red"),
+        ("template_guides", "check.template_guides.present", "red"),
+        ("resolution", "check.resolution.low", "red"),
+        ("office_origin", "check.office_origin.office", "red"),
+        ("colour_mode", "check.colour_mode.rgb", "red"),
+        ("spot_inks", "check.spot_inks.found", "amber"),
+        ("cut_path", "check.cut_path.missing", "amber"),
+        ("cut_geometry", "check.cut_geometry.filled", "amber"),
+        ("cut_margins", "check.cut_margins.tight", "amber"),
+        ("raster_flat", "check.raster_flat.layers", "amber"),
+        ("overprint", "check.overprint.on", "amber"),
+        ("text_height", "check.text_height.small", "amber"),
+        ("filename", "check.filename.diacritics", "amber"),
+        ("extension", "check.extension.mismatch", "amber"),
+        ("layers", "check.layers.hidden", "amber"),
+        ("encryption", "check.encryption.restricted", "amber"),
+        ("page_boxes", "check.page_boxes.crop_differs", "info"),
+        ("special_inks", "check.special_inks.found", "info"),
+        ("palette", "check.palette.found", "info"),
+        ("registration_colour", "check.registration_colour.found", "info"),
+        ("page_count", "check.page_count.cut_work", "info"),
+        ("named_size", "check.named_size.differs", "info"),
+        ("orientation", "check.orientation.pdf_rotate", "info"),
+        ("annotations", "check.annotations.found", "info"),
+        ("transparency", "check.transparency.found", "info"),
+        ("pdf_version", "check.pdf_version.v2", "info"),
+        ("output_intent", "check.output_intent.declared", "info"),
+        ("bit_depth", "check.bit_depth.sixteen", "info"),
+    ],
+    ("BANNER", "none"): [
+        ("page_size", "check.page_size.wrong", "red"),
+        ("declared_trim", "check.declared_trim.wrong", "red"),
+        ("template_guides", "check.template_guides.present", "red"),
+        ("resolution", "check.resolution.low", "red"),
+        ("office_origin", "check.office_origin.office", "red"),
+        ("bleed_coverage", "check.bleed_coverage.short", "amber"),
+        ("safe_area", "check.safe_area.intrusion", "amber"),
+        ("colour_mode", "check.colour_mode.rgb", "amber"),
+        ("spot_inks", "check.spot_inks.found", "amber"),
+        ("cut_geometry", "check.cut_geometry.filled", "amber"),
+        ("cut_margins", "check.cut_margins.tight", "amber"),
+        ("raster_flat", "check.raster_flat.layers", "amber"),
+        ("fonts", "check.fonts.present", "amber"),
+        ("overprint", "check.overprint.on", "amber"),
+        ("page_count", "check.page_count.many", "amber"),
+        ("text_height", "check.text_height.small", "amber"),
+        ("filename", "check.filename.diacritics", "amber"),
+        ("extension", "check.extension.mismatch", "amber"),
+        ("layers", "check.layers.hidden", "amber"),
+        ("encryption", "check.encryption.restricted", "amber"),
+        ("page_boxes", "check.page_boxes.crop_differs", "info"),
+        ("special_inks", "check.special_inks.found", "info"),
+        ("palette", "check.palette.found", "info"),
+        ("registration_colour", "check.registration_colour.found", "info"),
+        ("named_size", "check.named_size.differs", "info"),
+        ("orientation", "check.orientation.pdf_rotate", "info"),
+        ("annotations", "check.annotations.found", "info"),
+        ("transparency", "check.transparency.found", "info"),
+        ("pdf_version", "check.pdf_version.v2", "info"),
+        ("output_intent", "check.output_intent.declared", "info"),
+        ("bit_depth", "check.bit_depth.sixteen", "info"),
+    ],
+    ("BANNER", "shop"): [
+        ("page_size", "check.page_size.wrong", "red"),
+        ("declared_trim", "check.declared_trim.wrong", "red"),
+        ("template_guides", "check.template_guides.present", "red"),
+        ("resolution", "check.resolution.low", "red"),
+        ("office_origin", "check.office_origin.office", "red"),
+        ("colour_mode", "check.colour_mode.rgb", "red"),
+        ("bleed_coverage", "check.bleed_coverage.short", "amber"),
+        ("safe_area", "check.safe_area.intrusion", "amber"),
+        ("spot_inks", "check.spot_inks.found", "amber"),
+        ("cut_geometry", "check.cut_geometry.filled", "amber"),
+        ("cut_margins", "check.cut_margins.tight", "amber"),
+        ("raster_flat", "check.raster_flat.layers", "amber"),
+        ("overprint", "check.overprint.on", "amber"),
+        ("page_count", "check.page_count.many", "amber"),
+        ("text_height", "check.text_height.small", "amber"),
+        ("filename", "check.filename.diacritics", "amber"),
+        ("extension", "check.extension.mismatch", "amber"),
+        ("layers", "check.layers.hidden", "amber"),
+        ("encryption", "check.encryption.restricted", "amber"),
+        ("page_boxes", "check.page_boxes.crop_differs", "info"),
+        ("special_inks", "check.special_inks.found", "info"),
+        ("palette", "check.palette.found", "info"),
+        ("registration_colour", "check.registration_colour.found", "info"),
+        ("named_size", "check.named_size.differs", "info"),
+        ("orientation", "check.orientation.pdf_rotate", "info"),
+        ("annotations", "check.annotations.found", "info"),
+        ("transparency", "check.transparency.found", "info"),
+        ("pdf_version", "check.pdf_version.v2", "info"),
+        ("output_intent", "check.output_intent.declared", "info"),
+        ("bit_depth", "check.bit_depth.sixteen", "info"),
+    ],
+}
+
+
+def test_todays_findings_are_pinned_with_and_without_shop_overrides():
+    shop = {"fonts": "off", "colour_mode": "red"}
+    for (material_name, overrides), golden in GOLDEN_FINDINGS.items():
+        material = {"STICKER": STICKER, "BANNER": BANNER}[material_name]
+        found = rules.run(_every_rule_facts(), _expected(), material,
+                          levels=shop if overrides == "shop" else {})
+        assert [(f["id"], f["code"], f["level"]) for f in found] == golden, (material_name, overrides)
 
 
 # ── The three rules added for the public check (2026-09-02) ─────────────────
@@ -757,6 +1441,134 @@ def test_rule_severities_round_trip_and_survive_a_material_save(tmp_path):
     assert materials.load_rule_levels(store) == {"fonts": "off", "colour_mode": "red"}
     assert materials.load_messages(store) == {"check.fonts.present": "Na krzywe."}
     assert len(materials.load(store)) == 2
+
+
+# ── Severity per material: `rule_levels` lives inside the material ──────────
+
+def test_a_materials_rule_levels_round_trip_and_clean_like_the_shop_block(tmp_path):
+    store = str(tmp_path / "materials.json")
+    stored = materials.upsert(dict(BANNER, rule_levels={"fonts": "RED ", "x": "purple",
+                                                         "bogus_rule": "off"}), store)
+    # An unknown LEVEL is dropped, an unknown RULE kept, exactly as in the shop block.
+    assert stored["rule_levels"] == {"fonts": "red", "bogus_rule": "off"}
+    assert materials.get(BANNER["id"], store)["rule_levels"] == {"fonts": "red", "bogus_rule": "off"}
+
+
+def test_a_material_save_without_rule_levels_keeps_the_stored_map(tmp_path):
+    """A tab opened before the upgrade, or any caller that does not know the field, cannot wipe it."""
+    store = str(tmp_path / "materials.json")
+    materials.upsert(dict(BANNER, rule_levels={"fonts": "red"}), store)
+    materials.upsert(dict(BANNER, notes="edited"), store)
+    assert materials.get(BANNER["id"], store)["rule_levels"] == {"fonts": "red"}
+    assert materials.get(BANNER["id"], store)["notes"] == "edited"
+
+
+def test_an_empty_rule_levels_map_clears_it_and_is_left_out_of_the_file(tmp_path):
+    store = tmp_path / "materials.json"
+    materials.upsert(dict(BANNER, rule_levels={"fonts": "red"}), str(store))
+    materials.upsert(dict(BANNER, rule_levels={}), str(store))
+    assert "rule_levels" not in materials.get(BANNER["id"], str(store))
+    assert "rule_levels" not in store.read_text(encoding="utf-8")
+
+
+def test_rule_levels_that_are_not_an_object_are_refused_not_stored_as_empty(tmp_path):
+    store = str(tmp_path / "materials.json")
+    materials.upsert(dict(BANNER, rule_levels={"fonts": "red"}), store)
+    for bad in ("red", ["fonts"], None, 3):
+        with pytest.raises(materials.MaterialError, match="rule_levels must be an object"):
+            materials.upsert(dict(BANNER, rule_levels=bad), store)
+    assert materials.get(BANNER["id"], store)["rule_levels"] == {"fonts": "red"}
+
+
+def test_rule_levels_survive_reorder_the_shop_block_save_and_die_with_the_material(tmp_path):
+    store = str(tmp_path / "materials.json")
+    materials.save_all([dict(BANNER, rule_levels={"fonts": "red"}), STICKER], store)
+    materials.reorder_materials([STICKER["id"], BANNER["id"]], store)
+    materials.save_rule_levels({"colour_mode": "off"}, store)
+    assert materials.get(BANNER["id"], store)["rule_levels"] == {"fonts": "red"}
+    assert materials.load_rule_levels(store) == {"colour_mode": "off"}
+    assert materials.remove(BANNER["id"], store)
+    assert materials.get(BANNER["id"], store) is None
+    assert "fonts" not in (tmp_path / "materials.json").read_text(encoding="utf-8")
+
+
+def test_a_store_without_rule_levels_is_saved_back_without_the_key(tmp_path):
+    import json
+
+    store = tmp_path / "materials.json"
+    store.write_text(json.dumps({"version": 1, "materials": [BANNER, STICKER]}), encoding="utf-8")
+    materials.save_all(materials.load(str(store), force=True), str(store))
+    assert "rule_levels" not in store.read_text(encoding="utf-8")
+
+
+def test_effective_levels_lay_the_materials_own_choice_over_the_shops(tmp_path):
+    store = str(tmp_path / "materials.json")
+    materials.save_all([dict(BANNER, rule_levels={"fonts": "off", "colour_mode": "red"}), STICKER],
+                       store)
+    materials.save_rule_levels({"fonts": "red", "colour_mode": "off", "overprint": "info"}, store)
+    banner, sticker = materials.get(BANNER["id"], store), materials.get(STICKER["id"], store)
+    # The material wins whole, both ways round: off over red, red over off.
+    assert materials.effective_levels(banner, store) == {"fonts": "off", "colour_mode": "red",
+                                                          "overprint": "info"}
+    assert materials.effective_levels(sticker, store) == materials.load_rule_levels(store)
+    assert materials.effective_levels(None, store) == materials.load_rule_levels(store)
+    # A copy: laying levels over the shop's must never edit the shop's map.
+    materials.effective_levels(banner, store)["fonts"] = "amber"
+    assert materials.load_rule_levels(store)["fonts"] == "red"
+
+
+def test_white_ink_is_red_info_or_absent_by_material_and_the_shop_never_overrules_a_material(tmp_path):
+    """The plan's worked example, on the real `special_inks` rule."""
+    store = str(tmp_path / "materials.json")
+    white_foil = dict(BANNER, id="folia-biala", name="Folia biała", rule_levels={"special_inks": "red"})
+    mesh = dict(BANNER, id="mesh", name="Mesh", rule_levels={"special_inks": "off"})
+    banner = dict(BANNER, id="baner", name="Baner")
+    materials.save_all([white_foil, banner, mesh], store)
+    facts = {"page_mm": (1040, 2040), "spot_names": ["White"], "special_inks": ["White"]}
+
+    def special(material_id):
+        material = materials.get(material_id, store)
+        found = rules.run(facts, _expected(), material,
+                          levels=materials.effective_levels(material, store))
+        return _one(found, "special_inks"), rules.summarise(found)
+
+    finding, summary = special("folia-biala")
+    assert finding["level"] == "red" and summary.startswith("BŁĘDY")
+    finding, summary = special("baner")
+    assert finding["level"] == "info" and not summary.startswith(("BŁĘDY", "UWAGI"))
+    assert special("mesh")[0] is None
+
+    materials.save_rule_levels({"special_inks": "amber"}, store)
+    assert special("folia-biala")[0]["level"] == "red"          # the material wins
+    assert special("baner")[0]["level"] == "amber"              # inherits the shop
+    assert special("mesh")[0] is None
+
+
+def test_a_raised_rule_keeps_its_neutral_info_lines_grey_and_off_still_hides_them():
+    """"Wykrojnik Cut 50x50 mm" and "nie sprawdziliśmy rozdzielczości" are facts, not findings: raising
+    the rule to red must not paint them red (decided 2026-11-19)."""
+    good_die = {"colorant": "Cut", "origin_mm": (10, 10), "size_mm": (50, 50), "page_mm": (70, 70),
+                "length_mm": 200, "contours": 1, "closed": True, "filled": False,
+                "bare_perimeter": 0.0}
+    facts = {"page_mm": (1040, 2040), "die": good_die}          # no min_dpi measured
+    for rule_id, code in (("cut_geometry", "check.cut_geometry.ok"),
+                          ("resolution", "check.resolution.unmeasured")):
+        plain = [f for f in rules.run(facts, _expected(), STICKER) if f["code"] == code]
+        assert [f["level"] for f in plain] == ["info"], code
+        raised = [f for f in rules.run(facts, _expected(), STICKER, levels={rule_id: "red"})
+                  if f["code"] == code]
+        assert [f["level"] for f in raised] == ["info"], code
+        assert not [f for f in rules.run(facts, _expected(), STICKER, levels={rule_id: "off"})
+                    if f["code"] == code], code
+    # A real failure of the same rule is still raised.
+    filled = dict(facts, die=dict(good_die, filled=True))
+    raised = rules.run(filled, _expected(), STICKER, levels={"cut_geometry": "red"})
+    assert _one(raised, "cut_geometry")["level"] == "red"
+
+
+def test_every_neutral_code_is_a_message_that_exists():
+    for code in rules.NEUTRAL_CODES:
+        assert code in messages.CHECK_MESSAGES, code
 
 
 def test_a_stored_split_threshold_from_before_the_roll_rule_is_ignored_and_dropped(tmp_path):
