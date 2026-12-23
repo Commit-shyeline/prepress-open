@@ -300,6 +300,12 @@ function fail(text) {
     box.style.display = 'grid';
 }
 
+/* The embedding page posts the customer's artwork on a timer, and a slow /shape used to lose it: the demo
+   print stayed on and went out in the .glb (2026-12-23). What arrives early waits here for build(). */
+const parkedMessages = [];
+const parkMessage = (event) => parkedMessages.push(event);
+window.addEventListener('message', parkMessage);
+
 const data = await fetch(`{{ base }}/api/templates/${token}/shape`).then(r => r.json()).catch(() => null);
 /* `?cutFrom=<token>[,<token>…]` turns this page into the cutting animation: the flag starts as the
    FIRST shape listed — the sheet — and is cut down through each later one to this one, on this
@@ -1460,7 +1466,8 @@ function build(data, cutFrom) {
     let qualityStep = 0;
     renderer.setPixelRatio(HERO ? QUALITY[0] : Math.min(window.devicePixelRatio, 2));
     stage.appendChild(renderer.domElement);
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 200);
+    // Near 0.5 (5 cm), not 0.01: that left ~2 mm of depth precision and the pole flickered through its 3 mm sleeve.
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 200);
     const controls = new OrbitControls(camera, renderer.domElement);
 
     /* ── The front layer ──
@@ -1686,11 +1693,19 @@ function build(data, cutFrom) {
        strip of the PAGE wraps around it, in scene units — wearArtwork divides by the page. */
     const tunnelSleeves = [];
     let artworkRank = 0;
+    // Pictures still on their way: an export asked for meanwhile waits, or it saves bare cloth.
+    const loadingPictures = new Set();
+    function loadPicture(url, onLoad, onError) {
+        const done = new THREE.TextureLoader().loadAsync(url).then(onLoad, onError)
+            .finally(() => loadingPictures.delete(done));
+        loadingPictures.add(done);
+    }
+    const picturesReady = () => Promise.all(loadingPictures);
     function wearArtwork(url, rank = 0) {
         if (!data.page_mm || rank < artworkRank) return;
         artworkRank = rank;
         const pageW = art.w, pageH = art.h;
-        new THREE.TextureLoader().load(url, texture => {
+        loadPicture(url, texture => {
             if (rank < artworkRank) return;         // something more authoritative landed meanwhile
             texture.colorSpace = THREE.SRGBColorSpace;
             // Anisotropy is what keeps the print readable at an angle — without it the mipmap
@@ -1723,7 +1738,7 @@ function build(data, cutFrom) {
                 sleeve.mesh.material.color.set(0xffffff);
                 sleeve.mesh.material.needsUpdate = true;
             }
-        }, undefined, () => {
+        }, () => {
             // No artwork — bare cloth is the correct fallback. A missing DESIGN is said out loud.
             if (url.includes('/api/designs/')) {
                 document.getElementById('sideNote').textContent = 'Ten projekt wygasł — zapisz go jeszcze raz w edytorze.';
@@ -1744,8 +1759,9 @@ function build(data, cutFrom) {
     /* The check page hands over the CUSTOMER's raster and the findings' regions. Same origin only:
        the message carries a data URI and rectangles, and nothing else is trusted. Regions join the
        guides list, so they ride the wind like every other line on the cloth. */
+    let backCloth = null;                           // the back print's own mesh, once its picture is on
     const LEVEL_COLOURS = { red: 0xd21f3c, amber: 0xc77700 };
-    window.addEventListener('message', (event) => {
+    const onMessage = (event) => {
         if (event.origin !== window.location.origin || !event.data) return;
         /* Layout, from the page that owns it. Only the parent knows how tall its hero is, and it
            can change on any resize — so this arrives as a message rather than as a URL, because
@@ -1775,7 +1791,7 @@ function build(data, cutFrom) {
             const backMaterial = clothMaterial.clone();
             backMaterial.side = THREE.BackSide;
             backMaterial.onBeforeCompile = () => {};
-            new THREE.TextureLoader().load(event.data.artworkBack, (texture) => {
+            loadPicture(event.data.artworkBack, (texture) => {
                 texture.colorSpace = THREE.SRGBColorSpace;
                 texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
                 texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -1785,8 +1801,10 @@ function build(data, cutFrom) {
                 backMaterial.map = texture;
                 backMaterial.color.set(0xffffff);
                 backMaterial.needsUpdate = true;
-                group.add(new THREE.Mesh(geometry, backMaterial));
-            });
+                if (backCloth) group.remove(backCloth);
+                backCloth = new THREE.Mesh(geometry, backMaterial);
+                group.add(backCloth);
+            }, (error) => console.error('back print not loaded', error));
             const note = document.getElementById('sideNote');
             if (note) note.textContent = 'Flaga dwustronna — tył ma własną grafikę (nie lustro).';
         }
@@ -1810,7 +1828,7 @@ function build(data, cutFrom) {
         }
         if ((event.data.regions || []).length) calmDown();   // re-stamp z offsets onto new lines
         if (event.data.export === 'glb') exportGlb(event.source);
-    });
+    };
 
     // Guide lines: separate objects so they stay crisp, but displaced by the SAME wind function
     // each frame — lines floating off waving cloth would claim geometry the fabric does not have.
@@ -2123,8 +2141,10 @@ function build(data, cutFrom) {
             const mastSleeveCurve = new SubCurve(curve, sleeveFrom, 1);
             const inwardAt = (pos) => new THREE.Vector3(
                 centre2d[0] - pos.x, centre2d[1] - pos.y, 0).normalize();
+            // As fine as the four 36-ring tubes inside it: at 44 the shoulder was visibly faceted.
+            const SLEEVE_RINGS = 144;
             const sweep = sweepSleeve(mastSleeveCurve, {
-                rings: 44,
+                rings: SLEEVE_RINGS,
                 radiusAt: (t) => radiusOn(sleeveFrom + t * (1 - sleeveFrom)) + 3 * S,
                 // The folded strip hugs the mast: both strip edges are sewn into the corpus cut
                 // edge with a ~15 mm seam, so the sleeve reaches just past that seam and NEVER
@@ -2152,7 +2172,7 @@ function build(data, cutFrom) {
             tunnelSleeves.push({ mesh: mastSleeve, page: true });
             const sleeveS = new Float32Array(sweep.ringOfVertex.length);
             for (let v = 0; v < sleeveS.length; v++) {
-                sleeveS[v] = sleeveFrom + (sweep.ringOfVertex[v] / 44) * (1 - sleeveFrom);
+                sleeveS[v] = sleeveFrom + (sweep.ringOfVertex[v] / SLEEVE_RINGS) * (1 - sleeveFrom);
             }
             mastPieces.push({ positions: sweep.geometry.attributes.position,
                               rest: sweep.geometry.attributes.position.array.slice(),
@@ -2236,38 +2256,84 @@ function build(data, cutFrom) {
     /* ── „Pobierz model 3D (.glb)" — asked for by the check page over postMessage ──
        glTF has no alphaMap and no shader hooks, so the export bakes what the live scene composes
        at draw time: the artwork's page sub-rectangle (the same offset/repeat the cloth texture
-       carries) and the silhouette into ONE RGBA texture on a plain standard material. Cloth and
-       rig only — not our guide lines, not the cutting bench, not the hem folds. Known losses,
-       accepted: sheen, the weave bump and the mirrored show-through (BackSide is not a glTF
-       concept). It reads as a matte flag in the pose it was exported in. */
+       carries) and the silhouette into ONE RGBA texture on a plain standard material. Cloth, rig and
+       the sleeve sewn round the mast — not our guide lines, not the cutting bench, not the hem folds.
+       A one-sided flag is double-sided cloth, so its back is the front mirrored; a back print is a
+       second mesh facing the other way. Known losses, accepted: sheen, the weave bump and the dimmer
+       show-through. In METRES, as glTF says; the scene is in units of 100 mm. */
+    function bakeCloth(source, side) {
+        const baked = document.createElement('canvas');
+        baked.width = alpha.width;
+        baked.height = alpha.height;
+        const bakedCtx = baked.getContext('2d', { willReadFrequently: true });
+        const artwork = source.map && source.map.image;
+        if (artwork) {
+            const { repeat, offset } = source.map;
+            bakedCtx.save();
+            if (repeat.x < 0) {                     // the back print is mapped mirrored
+                bakedCtx.translate(baked.width, 0);
+                bakedCtx.scale(-1, 1);
+            }
+            // Canvas y grows down; the texture's offset.y counts from the page's bottom.
+            bakedCtx.drawImage(artwork,
+                Math.min(offset.x, offset.x + repeat.x) * artwork.width,
+                (1 - offset.y - repeat.y) * artwork.height,
+                Math.abs(repeat.x) * artwork.width, repeat.y * artwork.height,
+                0, 0, baked.width, baked.height);
+            bakedCtx.restore();
+        } else {
+            bakedCtx.fillStyle = '#f4f4f6';
+            bakedCtx.fillRect(0, 0, baked.width, baked.height);
+        }
+        // The silhouette is BLACK AND WHITE, opaque everywhere: its brightness is the cut, not its alpha.
+        const pixels = bakedCtx.getImageData(0, 0, baked.width, baked.height);
+        const cut = ctx.getImageData(0, 0, alpha.width, alpha.height).data;
+        for (let i = 0; i < cut.length; i += 4) pixels.data[i + 3] = cut[i];
+        bakedCtx.putImageData(pixels, 0, 0);
+        const texture = new THREE.CanvasTexture(baked);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return new THREE.MeshStandardMaterial({
+            map: texture, roughness: 0.72, metalness: 0, alphaTest: 0.5, side });
+    }
+    /* The cloth without the triangles that lie wholly outside the cut. The texture's alpha still draws the
+       exact edge, but a viewer that ignores alpha (Blender's solid view) showed the whole rectangle. */
+    function trimmedCloth() {
+        const cut = ctx.getImageData(0, 0, alpha.width, alpha.height).data;
+        const index = geometry.index.array, uv = geometry.attributes.uv, kept = [];
+        const span = (values, size) => [Math.max(0, Math.floor(Math.min(...values) * size)),
+                                        Math.min(size - 1, Math.ceil(Math.max(...values) * size))];
+        for (let i = 0; i < index.length; i += 3) {
+            const corners = [index[i], index[i + 1], index[i + 2]];
+            const [x0, x1] = span(corners.map((corner) => uv.getX(corner)), alpha.width);
+            const [y0, y1] = span(corners.map((corner) => 1 - uv.getY(corner)), alpha.height);
+            let covered = false;
+            for (let y = y0; y <= y1 && !covered; y++) {
+                for (let x = x0; x <= x1 && !covered; x++) covered = cut[(y * alpha.width + x) * 4] > 127;
+            }
+            if (covered) kept.push(...corners);
+        }
+        const trimmed = geometry.clone();
+        trimmed.setIndex(kept);
+        return trimmed;
+    }
+    // glTF has no BackSide: the back is the same cloth wound, and lit, the other way.
+    function facingBack(front) {
+        const turned = front.clone(), index = turned.index.array, normals = turned.attributes.normal.array;
+        for (let i = 0; i < index.length; i += 3) [index[i], index[i + 1]] = [index[i + 1], index[i]];
+        for (let i = 0; i < normals.length; i++) normals[i] = -normals[i];
+        return turned;
+    }
     async function exportGlb(reply) {
         try {
             const { GLTFExporter } = await import('{{ asset("GLTFExporter.js") }}');
-            const baked = document.createElement('canvas');
-            baked.width = alpha.width;
-            baked.height = alpha.height;
-            const bakedCtx = baked.getContext('2d');
-            const artwork = clothMaterial.map && clothMaterial.map.image;
-            if (artwork) {
-                const { repeat, offset } = clothMaterial.map;
-                // Canvas y grows down; the texture's offset.y counts from the page's bottom.
-                bakedCtx.drawImage(artwork,
-                    offset.x * artwork.width, (1 - offset.y - repeat.y) * artwork.height,
-                    repeat.x * artwork.width, repeat.y * artwork.height,
-                    0, 0, baked.width, baked.height);
-            } else {
-                bakedCtx.fillStyle = '#f4f4f6';
-                bakedCtx.fillRect(0, 0, baked.width, baked.height);
-            }
-            bakedCtx.globalCompositeOperation = 'destination-in';
-            bakedCtx.drawImage(alpha, 0, 0, baked.width, baked.height);
-            const texture = new THREE.CanvasTexture(baked);
-            texture.colorSpace = THREE.SRGBColorSpace;
-            const posed = cloth.clone();
-            posed.material = new THREE.MeshStandardMaterial({
-                map: texture, roughness: 0.72, metalness: 0,
-                transparent: true, alphaTest: 0.5, side: THREE.DoubleSide });
-            new GLTFExporter().parse([posed, rig],
+            await picturesReady();
+            const posed = new THREE.Group(), trimmed = trimmedCloth();
+            posed.scale.setScalar(1 / (1000 * S));
+            posed.add(new THREE.Mesh(trimmed, bakeCloth(clothMaterial, backCloth ? THREE.FrontSide : THREE.DoubleSide)),
+                      rig.clone(),
+                      ...flag.children.filter((child) => child.userData.sewn).map((child) => child.clone()));
+            if (backCloth) posed.add(new THREE.Mesh(facingBack(trimmed), bakeCloth(backCloth.material, THREE.FrontSide)));
+            new GLTFExporter().parse(posed,
                 (glb) => reply.postMessage({ exported: {
                     glb: new Blob([glb], { type: 'model/gltf-binary' }) } }, window.location.origin),
                 (error) => reply.postMessage({ exported: { error: String(error) } },
@@ -2807,6 +2873,11 @@ function build(data, cutFrom) {
         if (!flattened) { flattenCloth(); flattened = true; }
         return false;                                       // and no wind while the blade is in it
     }
+
+    // Only here: the handler reaches for guides, the rig and the cloth, which all exist by now.
+    window.removeEventListener('message', parkMessage);
+    window.addEventListener('message', onMessage);
+    parkedMessages.forEach(onMessage);
 
     const clock = new THREE.Clock();
     let previous = 0;
