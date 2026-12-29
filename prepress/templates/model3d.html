@@ -1616,8 +1616,8 @@ function build(data, cutFrom) {
          (~0.4 mm a thread), so zooming in meets fibres instead of blur;
        - SHEEN (MeshPhysicalMaterial): polyester's soft grazing-angle glow, which flat roughness
          cannot fake;
-       - the show-through: the BACK renders the mirrored front DIMMED, like light through thin
-         fabric — that is what „przebicie lustrzane" looks like, and it is now shown, not merely
+       - the show-through: the BACK renders the mirrored front about 2 % lighter, because the
+         fabric behind the ink is white — that is what „przebicie lustrzane" looks like, and it is now shown, not merely
          named in the corner note. */
     /* Two octaves, because the two matter at different distances: the thread grid carries the
        extreme close-up, and the SLUBS — irregular streaks a few millimetres wide — are what reads
@@ -1670,23 +1670,21 @@ function build(data, cutFrom) {
         // what the eye calls "cloth" at arm's length.
         roughnessMap: weaveMap,
         alphaMap, transparent: true, alphaTest: 0.5,
+        // Two passes draw the back with its winding flipped, so the shader below never saw a back face.
+        forceSinglePass: true,
         // The reinforcing hem: double fabric along the free edges, as painted occlusion.
         aoMap: hemMap, aoMapIntensity: 0.85,
         side: THREE.DoubleSide,
     });
     if (data.sides !== 2) {
-        // The mirrored show-through: the back face is the front's image seen THROUGH the fabric,
-        // so it comes out dimmer and slightly flattened. gl_FrontFacing is the cheapest honest way
-        // to say that — one material, no second mesh to drift.
+        // The mirrored show-through: the ink soaks through the knit, and the WHITE fabric makes the back
+        // 1 to 3 % lighter than the front, never dimmer (Shyeline 2026-12-23; it was 12 % dimmer and greyed).
+        // gl_FrontFacing is the cheapest honest way to say that: one material, no second mesh to drift.
         clothMaterial.onBeforeCompile = (shader) => {
             shader.fragmentShader = shader.fragmentShader.replace(
                 '#include <dithering_fragment>',
                 `#include <dithering_fragment>
-                 // 0.88, not darker: the ST-110 datasheet sells the "excellent double
-                 // penetration effect" — dye-sub soaks the knit through, so the back is nearly
-                 // as saturated as the front. The mirror is the tell, not heavy dimming.
-                 if (!gl_FrontFacing) { gl_FragColor.rgb = mix(vec3(dot(gl_FragColor.rgb,
-                     vec3(0.299, 0.587, 0.114))), gl_FragColor.rgb, 0.88) * 0.88; }`);
+                 if (!gl_FrontFacing) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), 0.02);`);
         };
     }
     const cloth = new THREE.Mesh(geometry, clothMaterial);
@@ -2281,8 +2279,8 @@ function build(data, cutFrom) {
        carries) and the silhouette into ONE RGBA texture on a plain standard material. Cloth, rig and
        the sleeve sewn round the mast — not our guide lines, not the cutting bench, not the hem folds.
        A one-sided flag is double-sided cloth, so its back is the front mirrored; a back print is a
-       second mesh facing the other way. Known losses, accepted: sheen, the weave bump and the dimmer
-       show-through. In METRES, as glTF says; the scene is in units of 100 mm. */
+       second mesh facing the other way. Known losses, accepted: sheen, the weave bump and the 2 %
+       lighter show-through. In METRES, as glTF says; the scene is in units of 100 mm. */
     function bakeCloth(source, side) {
         const baked = document.createElement('canvas');
         baked.width = alpha.width;
@@ -2377,7 +2375,8 @@ function build(data, cutFrom) {
        the same light. */
     scene.add(new THREE.HemisphereLight(0xf4f6ff, 0x3a3c40, 0.95));
     const sun = new THREE.DirectionalLight(0xffffff, 1.7);
-    sun.position.set(2, 3, 4);
+    const SUN_AT = new THREE.Vector3(2, 3, 4);
+    sun.position.copy(SUN_AT);
     scene.add(sun);
     const rim = new THREE.DirectionalLight(0xdfe8ff, 0.5);
     rim.position.set(-3, 1.5, -3);
@@ -2851,7 +2850,16 @@ function build(data, cutFrom) {
     const viewsButton = document.getElementById('viewsButton');
     viewsButton.hidden = params.get('shot') === '1';
     const FLAG_TILE = [1400, 2800];                 // px: a flag is far taller than it is wide
-    const PICTURE_SUN = 3.2;                        // white cloth comes out white, not the scene's grey
+    const PICTURE_SUN = 4.4;                        // the print's own colours: white cloth comes out white
+    /* Sheen and the soft highlight lay a white haze over the print, which greys a customer's red. The
+       picture is judged on colour, so its fabric is matt; the turning scene keeps the look of cloth. */
+    function mattFabric() {
+        const fabrics = [clothMaterial, ...tunnelSleeves.map((sleeve) => sleeve.mesh.material)];
+        if (backCloth) fabrics.push(backCloth.material);
+        const looks = fabrics.map(({ sheen, specularIntensity }) => ({ sheen, specularIntensity }));
+        for (const fabric of fabrics) Object.assign(fabric, { sheen: 0, specularIntensity: 0 });
+        return () => fabrics.forEach((fabric, i) => Object.assign(fabric, looks[i]));
+    }
     viewsButton.addEventListener('click', async () => {
         await picturesReady();
         // The picture goes to a customer: the product alone, without the lines we draw over it.
@@ -2859,6 +2867,7 @@ function build(data, cutFrom) {
         for (const guide of drawn) guide.line.visible = false;
         const sunAt = sun.position.clone(), sunIntensity = sun.intensity;
         sun.intensity = PICTURE_SUN;
+        const wearSheen = mattFabric();
         try {
             downloadViews({
                 // Always front and back: a one-sided flag's back is the mirrored show-through.
@@ -2866,13 +2875,14 @@ function build(data, cutFrom) {
                 aim: (yaw, aspect) => {
                     placeCamera({ dist: 1.0, yaw, aim: 0.5 }, aspect);
                     // The light goes round with the camera, or the back is photographed in its own shade.
-                    sun.position.copy(sunAt).applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(yaw));
+                    sun.position.copy(SUN_AT).applyAxisAngle(scene.up, THREE.MathUtils.degToRad(yaw));
                 },
                 render: () => renderer.render(scene, camera),
                 name: {{ name|tojson }}, size: {{ size_label|tojson }},
             });
         } finally {
             for (const guide of drawn) guide.line.visible = true;
+            wearSheen();
             sun.position.copy(sunAt);
             sun.intensity = sunIntensity;
         }
@@ -2958,6 +2968,8 @@ function build(data, cutFrom) {
         }
         if (windBox.checked && windAllowed) applyWind(seconds);
         controls.update();
+        // The light stays on the viewer's side, or the back is seen in its own shade.
+        sun.position.copy(SUN_AT).applyAxisAngle(scene.up, controls.getAzimuthalAngle());
         /* `?probe=1`: the roll's state, once a frame, for measuring it from outside — which beat,
            how far through it, where the turn and the camera and the poles are, what is showing.
            Inert without the flag; a page that is measured is a page that gets fixed instead of
