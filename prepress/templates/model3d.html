@@ -115,6 +115,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '{{ asset("OrbitControls.js") }}';
 import { shotData } from '{{ asset("shot-frame.js") }}';
 import { viewsFor, downloadViews } from '{{ asset("scene-views.js") }}';
+import { withoutLongGaps, mastLine } from '{{ asset("cloth-edges.js") }}';
 import { shears, silhouette, fillSilhouette, pointInRing }
     from '{{ asset("fabric.js") }}';
 
@@ -1443,6 +1444,7 @@ function build(data, cutFrom) {
     const box = { x0: Math.min(...xs), x1: Math.max(...xs),
                   y0: Math.min(...ys), y1: Math.max(...ys) };
     const clothW = box.x1 - box.x0, clothH = box.y1 - box.y0;
+    const BEND_STEP = clothH / 80;                 // finer than any bend the wind gives the cloth
 
     /* Dominance tolerance for the sleeve edge (the Pareto frontier of the outline): a real corpus
        edge BOWS a few millimetres, and with zero tolerance an 11 mm bow on the Play A disqualified
@@ -1848,9 +1850,8 @@ function build(data, cutFrom) {
             const pageH_mm = data.page_mm[1];
             const y0 = (pageH_mm - y - h) * S, y1 = (pageH_mm - y) * S;
             const x0 = x * S, x1 = (x + w) * S;
-            const base = [new THREE.Vector3(x0, y0, 0), new THREE.Vector3(x1, y0, 0),
-                          new THREE.Vector3(x1, y1, 0), new THREE.Vector3(x0, y1, 0),
-                          new THREE.Vector3(x0, y0, 0)];
+            const base = withoutLongGaps([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], BEND_STEP)
+                .map(([x, y]) => new THREE.Vector3(x, y, 0));
             const line = new THREE.Line(
                 new THREE.BufferGeometry().setFromPoints(base),
                 new THREE.LineBasicMaterial({
@@ -1874,7 +1875,8 @@ function build(data, cutFrom) {
     for (const [points, colour] of [...data.safe.map(p => [p, 0x2f9e52]),
                                     ...rings.map(r => [r.points, 0xd81a73])].filter(
                                         ([points]) => onFabric(points))) {
-        const base = points.map(([x, y]) => new THREE.Vector3(x * S, y * S, 0));
+        const base = withoutLongGaps(points.map(([x, y]) => [x * S, y * S]), BEND_STEP)
+            .map(([x, y]) => new THREE.Vector3(x, y, 0));
         const line = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints(base),
             new THREE.LineBasicMaterial({ color: colour }));
@@ -1894,7 +1896,7 @@ function build(data, cutFrom) {
             for (const [points, colour] of [...(shape.safe || []).map(p => [placed(p), 0x2f9e52]),
                                             ...(shape.netto || []).map(p => [placed(p), 0xd81a73])]) {
                 if (!inside(points)) continue;
-                const base = points.map(([x, y]) => new THREE.Vector3(x, y, 0));
+                const base = withoutLongGaps(points, BEND_STEP).map(([x, y]) => new THREE.Vector3(x, y, 0));
                 const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(base),
                                             new THREE.LineBasicMaterial({ color: colour }));
                 guides.push({ line, base, stage: i });
@@ -1904,11 +1906,12 @@ function build(data, cutFrom) {
     }
 
     /* The folded hem, as GEOMETRY: the sewn strip folded onto the BACK of the flag — a 15 mm
-       ribbon 2 mm behind the cloth along every hem edge (the non-sleeve boundary), wearing the
+       ribbon from the cloth's edge to 2 mm behind it, along every hem edge (the non-sleeve boundary), wearing the
        artwork like the sleeves do. The earlier paint-only fold (AO + a bump) vanished exactly
        where the real fold lives: on the shadowed back. Each ribbon rides the wind with the cloth
        it is sewn to. */
     const hemFolds = [];
+    const HEM_LIFT = 2 * S;                        // how far the doubled fabric stands off the cloth
     {
         const FOLD = 15 * S;
         const pageWs2 = art.w, pageHs2 = art.h;
@@ -1921,7 +1924,7 @@ function build(data, cutFrom) {
             return toCentre >= 0 ? [nx, ny] : [-nx, -ny];
         };
         const buildRibbon = (indices) => {
-            const pts = indices.map(i => fabric[i]);
+            const pts = withoutLongGaps(indices.map(i => fabric[i]), BEND_STEP);
             const positions = [], uvs = [], rest = [], tri = [];
             for (let k = 0; k < pts.length; k++) {
                 const [nx, ny] = inwardOf(pts[Math.max(k - 1, 0)],
@@ -1931,7 +1934,7 @@ function build(data, cutFrom) {
                     const px = x + nx * depth, py = y + ny * depth;
                     positions.push(px, py, 0);
                     uvs.push((px - art.x) / pageWs2, (py - art.y) / pageHs2);
-                    rest.push([px, py]);
+                    rest.push([px, py, depth ? -HEM_LIFT : HEM_LIFT]);     // joined at the edge, behind it inside
                 }
             }
             for (let k = 0; k < pts.length - 1; k++) {
@@ -1973,6 +1976,7 @@ function build(data, cutFrom) {
     const mastPieces = [];
     const mastCollars = [];
     let mastArcOf = null;
+    let mastEdge = null;                           // the curved mast the cloth hangs on (winder only)
     /* A Vento mast is a STRAIGHT 2.6–4.1 m stick that is bent into shape by the sleeve it is fed
        into (the shop, 2026-09-01). So going in it is straight, and it takes the curve as it rises;
        bendMast(0) is the straight stick, bendMast(1) the mast as it stands. Set by the winder
@@ -2100,6 +2104,7 @@ function build(data, cutFrom) {
             const path = [new THREE.Vector3(tucked[0][0], groundY, 0),
                           ...tucked.map(([x, y]) => new THREE.Vector3(x, y, 0))];
             const curve = new THREE.CatmullRomCurve3(path, false, 'centripetal', 0.2);
+            mastEdge = mastLine(path.map(({ x, y }) => [x, y]), box);
 
             // Section shares of the real mast, base to tip; radii step down from Ø16.5 mm.
             // In millimetres THROUGH S like every other dimension — the first version wrote them
@@ -2553,7 +2558,7 @@ function build(data, cutFrom) {
             Math.round((x - box.x0) / clothW * hem.width)));
         const v = Math.min(hem.height - 1, Math.max(0,
             Math.round((box.y1 - y) / clothH * hem.height)));
-        hemRidge[i] = hemPixels[(v * hem.width + u) * 4] < 250 ? 2 * S : 0;
+        hemRidge[i] = hemPixels[(v * hem.width + u) * 4] < 250 ? HEM_LIFT : 0;
     }
     /* A roll shows the flag turning and being toured; under that much motion the hero's full
        wind read as the cloth flapping loose of its sleeve (the shop, 2026-09-01). A breeze keeps the
@@ -2571,13 +2576,15 @@ function build(data, cutFrom) {
 
     function waveOnly(x, y, t) {
         /* The cloth's OWN wave grows with distance from its attachment — the sleeve along the left
-           edge and the arm along the top. The envelope reaches EXACTLY zero at the attachment: the
+           edge and the arm along the top, or the winder's mast, which is both in one curve: measured
+           from the box instead, its shoulder swung 2 cm off its sleeve. The envelope reaches EXACTLY zero at the attachment: the
            sleeve is sewn around the tube, so at that line the cloth's motion IS the tube's motion
            (poleSway) and nothing else — an extra residual wave there is the disconnect the shop
            saw. On a RIGID Regular frame there is no sway at all and the cloth breathes only near
            the free bottom-right corner, furthest from both rigid members. */
-        const fromMast = Math.min(Math.max((x - box.x0) / clothW, 0), 1);
-        const fromArm = Math.min(Math.max((box.y1 - y) / clothH, 0), 1);
+        const mastX = mastEdge ? mastEdge.xAt(y) : box.x0, armY = mastEdge ? mastEdge.yAt(x) : box.y1;
+        const fromMast = Math.min(Math.max((x - mastX) / clothW, 0), 1);
+        const fromArm = Math.min(Math.max((armY - y) / clothH, 0), 1);
         if (construction === 'top') {
             /* Hung by the top edge only: the cloth is anchored along the arm and FREE everywhere
                else, so the wave grows straight down — the bottom edge moves most. */
@@ -2606,6 +2613,14 @@ function build(data, cutFrom) {
         return z + hemRidge[i];
     }
 
+    // The fold is sewn to the cloth, so it takes the cloth's own displacement.
+    function poseHem(clothAt) {
+        for (const { rest, positions: hemPositions } of hemFolds) {
+            rest.forEach(([x, y, lift], i) => hemPositions.setZ(i, clothAt(x, y) + lift));
+            hemPositions.needsUpdate = true;
+        }
+    }
+
     function applyWind(t) {
         for (let i = 0; i < positions.count; i++) {
             const [x, y] = restXY[i];
@@ -2620,14 +2635,7 @@ function build(data, cutFrom) {
             }
             attr.needsUpdate = true;
         }
-        // The fold is sewn to the cloth: same wind, 2 mm behind it.
-        for (const fold of hemFolds) {
-            for (let i = 0; i < fold.rest.length; i++) {
-                const [x, y] = fold.rest[i];
-                fold.positions.setZ(i, displacement(x, y, t) - 2 * S);
-            }
-            fold.positions.needsUpdate = true;
-        }
+        poseHem((x, y) => displacement(x, y, t));
         // The mast rides its own sway — the sleeve and the tube inside it move as one thing.
         for (const piece of mastPieces) {
             for (let v = 0; v < piece.s.length; v++) {
@@ -2660,10 +2668,7 @@ function build(data, cutFrom) {
             for (let i = 0; i < base.length; i++) attr.setZ(i, GUIDE_LIFT);
             attr.needsUpdate = true;
         }
-        for (const fold of hemFolds) {
-            for (let i = 0; i < fold.rest.length; i++) fold.positions.setZ(i, -2 * S);
-            fold.positions.needsUpdate = true;
-        }
+        poseHem(() => 0);
         for (const piece of mastPieces) {
             piece.positions.array.set(piece.rest);
             piece.positions.needsUpdate = true;
@@ -2690,13 +2695,7 @@ function build(data, cutFrom) {
             piece.positions.needsUpdate = true;
         }
         for (const collar of mastCollars) collar.mesh.position.z = 0;
-        for (const fold of hemFolds) {
-            for (let i = 0; i < fold.rest.length; i++) {
-                const [x, y] = fold.rest[i];
-                fold.positions.setZ(i, restingBow(x, y) - 2 * S);
-            }
-            fold.positions.needsUpdate = true;
-        }
+        poseHem(restingBow);
     }
     calmDown();
 
