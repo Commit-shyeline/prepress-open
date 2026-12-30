@@ -1518,3 +1518,191 @@ def test_a_batch_carries_the_tunnel_to_every_page(flag_client):
 def test_both_pages_load_the_shared_tunnel_picker(client, path):
     page = client.get(path).get_data(as_text=True)
     assert "finishing-fields.js" in page and 'id="tunnelBox"' in page
+
+
+# ── /api/wiz: a customer's print file worn by the 3D model, as a design link ─────────────────
+
+def _wiz_template(token, sides=1):
+    materials.upsert_template({
+        "token": token, "name": "Baner testowy 100x300", "page_mm": [1006.0, 3006.0],
+        "trim_mm": [1000.0, 3000.0], "bleed_mm": 3.0, "safe_mm": 30.0, "sides": sides,
+        "material": "banner-frontlit-510", "source_name": "t.pdf", "note": "",
+        "outlines": [{"closed": True, "width_mm": 1000, "height_mm": 3000,
+                      "origin_mm": [3, 3], "start": [3, 3],
+                      "segments": [["l", 1003, 3], ["l", 1003, 3003], ["l", 3, 3003]],
+                      "type": "cut", "safe_base": False}]})
+    return token
+
+
+def _solid_png(colour):
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (200, 600), colour).save(out, format="PNG")
+    return out.getvalue()
+
+
+def _coloured_pages_pdf(*colours):
+    from reportlab.pdfgen import canvas as _canvas
+    pt = 72 / 25.4
+    buffer = io.BytesIO()
+    pdf = _canvas.Canvas(buffer, pagesize=(100 * pt, 300 * pt))
+    for colour in colours:
+        pdf.setFillColorRGB(*colour)
+        pdf.rect(0, 0, 100 * pt, 300 * pt, fill=1, stroke=0)
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+def _wiz(client, token, data, filename="plik.pdf", **extra):
+    return client.post(f"/api/wiz/{token}", data={"file": (io.BytesIO(data), filename), **extra},
+                       content_type="multipart/form-data")
+
+
+def _centre_rgb(png_bytes):
+    from PIL import Image
+    picture = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    return picture.getpixel((picture.width // 2, picture.height // 2))
+
+
+def test_a_wiz_picture_is_a_design_link_without_a_back(client):
+    token = _wiz_template("WizFront1")
+    answer = _wiz(client, token, _solid_png((200, 30, 30)), "projekt.png")
+    assert answer.status_code == 200, answer.get_json()
+    body = answer.get_json()
+    assert body["has_back"] is False
+    assert body["model"] == f"/model/{token}?design={body['held']}"
+    front = client.get(f"/api/designs/{body['held']}/png")
+    assert front.status_code == 200 and front.mimetype == "image/png"
+    assert _centre_rgb(front.data)[0] > 180
+    assert client.get(f"/api/designs/{body['held']}/png?side=back").status_code == 404
+    assert client.get(f"/api/designs/{body['held']}/pdf").status_code == 404     # a picture, never a PDF
+    assert "const DESIGN_BACK = false" in client.get(body["model"]).get_data(as_text=True)
+
+
+def test_the_model_link_carries_the_public_prefix(client):
+    token = _wiz_template("WizPrefix1")
+    body = client.post(f"/api/wiz/{token}", data={"file": (io.BytesIO(_solid_png((0, 0, 0))), "a.png")},
+                       content_type="multipart/form-data",
+                       headers={"X-Forwarded-Prefix": "/sprawdz"}).get_json()
+    assert body["model"].startswith("/sprawdz/model/")
+
+
+def test_a_two_page_file_on_a_two_sided_template_wears_page_two_as_the_back(client):
+    token = _wiz_template("WizTwoSided1", sides=2)
+    body = _wiz(client, token, _coloured_pages_pdf((0.9, 0.1, 0.1), (0.1, 0.1, 0.9))).get_json()
+    assert body["has_back"] is True
+    front = client.get(f"/api/designs/{body['held']}/png").data
+    back = client.get(f"/api/designs/{body['held']}/png?side=back")
+    assert back.status_code == 200 and back.data != front
+    assert _centre_rgb(front)[0] > 180 and _centre_rgb(back.data)[2] > 180
+    assert "const DESIGN_BACK = true" in client.get(body["model"]).get_data(as_text=True)
+
+
+def test_a_one_sided_template_ignores_a_second_page(client):
+    token = _wiz_template("WizOneSided1")
+    body = _wiz(client, token, _coloured_pages_pdf((0.9, 0.1, 0.1), (0.1, 0.1, 0.9))).get_json()
+    assert body["has_back"] is False
+
+
+def test_a_file_back_is_worn_as_the_back(client):
+    token = _wiz_template("WizFileBack1")
+    body = _wiz(client, token, _solid_png((200, 30, 30)), "przod.png",
+                file_back=(io.BytesIO(_solid_png((30, 30, 200))), "tyl.png")).get_json()
+    assert body["has_back"] is True
+    assert _centre_rgb(client.get(f"/api/designs/{body['held']}/png?side=back").data)[2] > 180
+
+
+def test_wiz_refuses_an_unknown_template_and_a_missing_file(client):
+    assert _wiz(client, "NieMaTakiego", _solid_png((0, 0, 0))).status_code == 404
+    token = _wiz_template("WizNoFile1")
+    answer = client.post(f"/api/wiz/{token}", data={}, content_type="multipart/form-data")
+    assert answer.status_code == 400
+
+
+def test_wiz_refuses_an_unreadable_file(client):
+    token = _wiz_template("WizBroken1")
+    assert _wiz(client, token, b"not a picture", "x.pdf").status_code == 422
+
+
+def _wiz_scene(client, kind, query, data, filename="plik.pdf", **extra):
+    return client.post(f"/api/wiz/scena/{kind}?{query}", data={"file": (io.BytesIO(data), filename), **extra},
+                       content_type="multipart/form-data")
+
+
+def test_a_banner_scene_wears_the_file_at_the_asked_size(client):
+    body = _wiz_scene(client, "baner", "w=4000&h=1500", _solid_png((200, 30, 30)), "baner.png").get_json()
+    assert body["model"] == f"/scena/baner?w=4000&h=1500&design={body['held']}"
+    assert body["has_back"] is False
+    assert _centre_rgb(client.get(f"/api/designs/{body['held']}/png").data)[0] > 180
+    page = client.get(body["model"]).get_data(as_text=True)
+    assert (_scene_cfg(page)["w"], _scene_cfg(page)["h"]) == (4000.0, 1500.0)
+    assert "params.get('design')" in page and "if (false)" in page
+
+
+def test_only_a_board_scene_takes_the_second_page_as_its_back(client):
+    two_pages = _coloured_pages_pdf((0.9, 0.1, 0.1), (0.1, 0.1, 0.9))
+    banner = _wiz_scene(client, "baner", "w=3000&h=1000", two_pages).get_json()
+    assert banner["has_back"] is False and "sides=2" not in banner["model"]
+    board = _wiz_scene(client, "plyta", "w=1200&h=800", two_pages).get_json()
+    assert board["has_back"] is True
+    assert board["model"] == f"/scena/plyta?w=1200&h=800&sides=2&design={board['held']}"
+    page = client.get(board["model"]).get_data(as_text=True)
+    assert _scene_cfg(page)["sides"] == 2 and "if (true)" in page
+
+
+def test_a_scene_wiz_refuses_an_unknown_scene_a_missing_file_and_a_stranger(client, monkeypatch):
+    assert _wiz_scene(client, "rakieta", "w=1&h=1", _solid_png((0, 0, 0)), "a.png").status_code == 404
+    assert client.post("/api/wiz/scena/baner", data={}, content_type="multipart/form-data").status_code == 400
+    assert _wiz_scene(client, "baner", "", b"not a picture").status_code == 422
+    monkeypatch.setenv(app_module.SESSION_SECRET_ENV, SESSION_SECRET)
+    assert _wiz_scene(client, "baner", "w=3000&h=1000", _solid_png((0, 0, 0)), "a.png").status_code == 401
+
+
+def test_wiz_is_behind_the_session_gate(client, monkeypatch):
+    monkeypatch.setenv(app_module.SESSION_SECRET_ENV, SESSION_SECRET)
+    token = _wiz_template("WizGated1")
+    assert _wiz(client, token, _solid_png((0, 0, 0))).status_code == 401
+    assert client.post(f"/api/wiz/{token}", data={"file": (io.BytesIO(_solid_png((0, 0, 0))), "a.png")},
+                       content_type="multipart/form-data", headers=_bearer()).status_code == 200
+
+
+def test_the_wiz_front_is_the_picture_the_check_draws(client):
+    """Same frame as /api/check for a page turned by /Rotate: the scene must wear what the check showed."""
+    from PIL import Image, ImageChops
+    data = _rotated_banner_pdf(inherited=False)
+    checked = _png_rgb(_judged_as_banner(client, data, "baner.pdf")["preview_png"])
+    body = _wiz(client, _wiz_template("WizRotate1"), data, "baner.pdf").get_json()
+    worn = Image.open(io.BytesIO(client.get(f"/api/designs/{body['held']}/png").data)).convert("RGB")
+    assert worn.size == checked.size
+    assert max(channel_max for _, channel_max in ImageChops.difference(worn, checked).getextrema()) < 40
+
+
+def test_an_editor_design_still_wears_its_page_and_has_no_back(client):
+    from PIL import Image
+    token = _wiz_template("WizEditor1")
+    artwork = io.BytesIO()
+    Image.new("RGB", (400, 1200), (20, 160, 60)).save(artwork, format="PNG")
+    saved = client.post(f"/api/designs/{token}", content_type="multipart/form-data",
+                        data={"artwork": (io.BytesIO(artwork.getvalue()), "projekt.png")})
+    assert saved.status_code == 200, saved.get_json()
+    held = saved.get_json()["held"]
+    assert client.get(f"/api/designs/{held}/png").status_code == 200
+    assert client.get(f"/api/designs/{held}/pdf").data.startswith(b"%PDF")
+    assert client.get(f"/api/designs/{held}/png?side=back").status_code == 404
+    assert "const DESIGN_BACK = false" in client.get(f"/model/{token}?design={held}").get_data(as_text=True)
+
+
+def test_a_wiz_design_with_a_back_outlives_memory_in_the_designs_folder(client, monkeypatch, tmp_path):
+    folder = tmp_path / "projekty"
+    monkeypatch.setenv(app_module.DESIGNS_DIR_ENV, str(folder))
+    token = _wiz_template("WizKept1", sides=2)
+    body = _wiz(client, token, _coloured_pages_pdf((0.9, 0.1, 0.1), (0.1, 0.1, 0.9))).get_json()
+    held = body["held"]
+    assert sorted(path.name for path in folder.iterdir()) == [held + ".back.png", held + ".json", held + ".png"]
+    app_module._held_uploads.clear()                       # the restart
+    assert _centre_rgb(client.get(f"/api/designs/{held}/png").data)[0] > 180
+    assert _centre_rgb(client.get(f"/api/designs/{held}/png?side=back").data)[2] > 180
+    old = time.time() - app_module.DESIGN_KEEP_SECONDS - 60
+    os.utime(folder / (held + ".png"), (old, old))
+    assert client.get(f"/api/designs/{held}/png?side=back").status_code == 404

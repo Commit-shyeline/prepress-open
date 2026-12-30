@@ -669,7 +669,8 @@ def _scene_number(name, bounds, default):
 @app.route("/scena/<kind>")
 def print_scene(kind):
     """`?w=&h=` mm, `&t=` board thickness mm, `&sides=2` printed both sides, `&oczka=` eyelet pitch mm,
-    `&label=` the demo print's wording; `?bare`, `?embed`, `?shot` as on /model/<token>."""
+    `&label=` the demo print's wording, `&design=` a saved design to wear (/api/wiz/scena/<kind>);
+    `?bare`, `?embed`, `?shot` as on /model/<token>."""
     if kind not in SCENE_KINDS:
         return jsonify({"error": "Nie znamy takiej sceny."}), 404
     board = kind == "plyta"
@@ -680,7 +681,9 @@ def print_scene(kind):
            "sides": 2 if request.args.get("sides") == "2" else 1,
            "oczka": _scene_number("oczka", SCENE_EYELET_MM, 500),
            "label": (request.args.get("label") or "")[:40]}
+    design = request.args.get("design") or ""
     return render_template("scene.html", cfg=cfg,
+                           design_back=bool(design and (_recall_upload(design) or {}).get("back_png")),
                            bare=request.args.get("bare") == "1",
                            embed=request.args.get("embed") == "1")
 
@@ -970,27 +973,32 @@ def _caller():
     return session_identity() or ("open-door" if _opened_by_proxy() else "anonymous")
 
 
-def _remember_upload(data, filename, shared=False):
+def _remember_upload(data, filename, shared=False, back_png=None):
     """Hold these bytes for a re-check; returns the token the page sends back.
 
     The owner is the session subject, or the LAN door the bytes came through: a held upload may then
     be recalled only by the same caller, so a leaked token never hands one customer another's file.
     `shared` is a design saved in the editor: its link is made to be sent to someone else and opened
     from another door (saved on the LAN, opened on the public address — Shyeline 2026-11-17), so it
-    has no owner and the 16-byte token itself is the key, as for any share link."""
+    has no owner and the 16-byte token itself is the key, as for any share link. `back_png` is the
+    back side's picture of a design that has one (/api/wiz)."""
     now = time.time()
     owner = None if shared else session_identity() or ("open-door" if _opened_by_proxy() else None)
     with _held_lock:
         for stale in [t for t, held in _held_uploads.items() if held["expires"] < now]:
             del _held_uploads[stale]
-        while _held_uploads and (sum(len(h["data"]) for h in _held_uploads.values())
-                                 + len(data) > UPLOAD_HOLD_MAX_BYTES):
+        while _held_uploads and (sum(_held_size(h) for h in _held_uploads.values())
+                                 + len(data) + len(back_png or b"") > UPLOAD_HOLD_MAX_BYTES):
             oldest = min(_held_uploads, key=lambda t: _held_uploads[t]["expires"])
             del _held_uploads[oldest]
         token = secrets.token_urlsafe(16)
         _held_uploads[token] = {"data": data, "filename": filename, "owner": owner,
-                                "expires": now + UPLOAD_HOLD_SECONDS}
+                                "back_png": back_png, "expires": now + UPLOAD_HOLD_SECONDS}
     return token
+
+
+def _held_size(held):
+    return len(held["data"]) + len(held.get("back_png") or b"")
 
 
 def _recall_upload(token):
@@ -1013,7 +1021,8 @@ def _recall_upload(token):
 # ── Saved designs kept on disk ──────────────────────────────────────────────
 # A design link (`/model/<token>?design=<held>`) is something people send to each other, and 30
 # minutes of memory killed every one of them (Shyeline 2026-11-17). Opt-in by PREPRESS_DESIGNS_DIR:
-# only what the EDITOR saved is written, never a file uploaded for a check — that promise stands.
+# only what the EDITOR saved (a PDF) or the picture /api/wiz drew (PNGs, `<held>.back.png` for a
+# back) is written, never a file uploaded for a check — that promise stands.
 DESIGNS_DIR_ENV = "PREPRESS_DESIGNS_DIR"
 DESIGN_KEEP_SECONDS = 30 * 24 * 3600
 DESIGNS_DIR_MAX_BYTES = 2 * 1024 * 1024 * 1024      # the save route is public: the oldest go first
@@ -1024,25 +1033,43 @@ def _designs_dir():
     return (os.environ.get(DESIGNS_DIR_ENV) or "").strip()
 
 
-def _keep_design(held, pdf_bytes, filename):
-    """Write a saved design beside its file name, and drop what is too old or over the cap."""
+BACK_SUFFIX = ".back.png"
+
+
+def _is_pdf(data):
+    return data[:5] == b"%PDF-"
+
+
+def _keep_design(held, data, filename, back_png=None):
+    """Write a saved design (an editor PDF, or a wiz front PNG with its optional back) beside its
+    file name, and drop what is too old or over the cap."""
     folder = _designs_dir()
     if not folder:
         return
     try:
         os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, held + ".pdf"), "wb") as handle:
-            handle.write(pdf_bytes)
-        with open(os.path.join(folder, held + ".json"), "w", encoding="utf-8") as handle:
+        path = os.path.join(folder, held)
+        with open(path + (".pdf" if _is_pdf(data) else ".png"), "wb") as handle:
+            handle.write(data)
+        if back_png:
+            with open(path + BACK_SUFFIX, "wb") as handle:
+                handle.write(back_png)
+        with open(path + ".json", "w", encoding="utf-8") as handle:
             json.dump({"filename": filename}, handle)
-        kept = sorted((entry for entry in os.scandir(folder) if entry.name.endswith(".pdf")),
+        # One entry per design: its front file. `<held>.back.png` has a dot in its stem, so it rides along.
+        kept = sorted((entry for entry in os.scandir(folder)
+                       if os.path.splitext(entry.name)[1] in (".pdf", ".png")
+                       and "." not in os.path.splitext(entry.name)[0]),
                       key=lambda entry: entry.stat().st_mtime, reverse=True)
         total, oldest_allowed = 0, time.time() - DESIGN_KEEP_SECONDS
         for entry in kept:
-            total += entry.stat().st_size
+            stem = os.path.splitext(entry.path)[0]
+            back = stem + BACK_SUFFIX
+            total += entry.stat().st_size + (os.path.getsize(back) if os.path.exists(back) else 0)
             if entry.stat().st_mtime < oldest_allowed or total > DESIGNS_DIR_MAX_BYTES:
-                os.remove(entry.path)
-                os.remove(entry.path[:-len(".pdf")] + ".json")
+                for companion in (entry.path, stem + ".json", back):
+                    if os.path.exists(companion):
+                        os.remove(companion)
     except OSError as error:                         # the design still lives its 30 minutes in memory
         logger.warning("design %s not kept on disk: %s", held, error)
 
@@ -1053,13 +1080,19 @@ def _kept_design(token):
     if not folder or not _HELD_TOKEN.fullmatch(token or ""):
         return None
     path = os.path.join(folder, token)
+    front = path + ".pdf" if os.path.exists(path + ".pdf") else path + ".png"
     try:
-        if os.path.getmtime(path + ".pdf") < time.time() - DESIGN_KEEP_SECONDS:
+        if os.path.getmtime(front) < time.time() - DESIGN_KEEP_SECONDS:
             return None
         with open(path + ".json", encoding="utf-8") as handle:
             kept = json.load(handle)
-        with open(path + ".pdf", "rb") as handle:
-            return {"data": handle.read(), "filename": kept["filename"], "owner": None}
+        with open(front, "rb") as handle:
+            data = handle.read()
+        back_png = None
+        if os.path.exists(path + BACK_SUFFIX):
+            with open(path + BACK_SUFFIX, "rb") as handle:
+                back_png = handle.read()
+        return {"data": data, "filename": kept["filename"], "owner": None, "back_png": back_png}
     except (OSError, ValueError, KeyError):
         return None
 
@@ -1152,7 +1185,7 @@ def api_design_save(token):
 def api_design_pdf(held):
     """The saved design as the PDF the customer can keep, or drop on the check page."""
     upload = _recall_upload(held)
-    if not upload:
+    if not upload or not _is_pdf(upload["data"]):   # a wiz design is a picture, never a PDF
         return jsonify({"error": "Projekt wygasł — zapisz go jeszcze raz."}), 404
     return send_file(io.BytesIO(upload["data"]), mimetype="application/pdf",
                      as_attachment=True, download_name=upload["filename"])
@@ -1161,16 +1194,110 @@ def api_design_pdf(held):
 @app.route("/api/designs/<held>/png")
 def api_design_png(held):
     """The saved design's page as a picture, for the 3D scene to wear (model3d.html `?design=`):
-    the whole page at the demo artwork's resolution, so the scene's page-to-fabric mapping holds."""
+    the whole page at the demo artwork's resolution, so the scene's page-to-fabric mapping holds.
+    `?side=back`: the back's picture of a design that has one (/api/wiz)."""
     upload = _recall_upload(held)
     if not upload:
         return jsonify({"error": "Projekt wygasł — zapisz go jeszcze raz."}), 404
+    if request.args.get("side") == "back":
+        if not upload.get("back_png"):
+            return jsonify({"error": "Ten projekt nie ma tyłu."}), 404
+        return send_file(io.BytesIO(upload["back_png"]), mimetype="image/png")
+    if not _is_pdf(upload["data"]):                  # a wiz design: already the picture
+        return send_file(io.BytesIO(upload["data"]), mimetype="image/png")
     try:
         png = shape.render_preview(upload["data"], 0, max_pixels=DESIGN_TEXTURE_LONG_EDGE_PX)
     except Exception as error:                      # noqa: BLE001 — the scene shows bare cloth instead
         logger.warning("design %s not drawable as a texture: %s", held, error)
         return jsonify({"error": "Nie udało się narysować projektu."}), 500
     return send_file(io.BytesIO(png), mimetype="image/png")
+
+
+class _Undrawable(Exception):
+    """A file sent to /api/wiz that cannot be used; the message is the customer's."""
+
+    def __init__(self, message, status=422):
+        super().__init__(message)
+        self.status = status
+
+
+@app.route("/api/wiz/<token>", methods=["POST"])
+@require_session
+def api_wiz(token):
+    """A customer's print file worn by the template's 3D model, as a design link (the ERP's „3D"
+    menu, server to server). The front page is drawn as /api/check draws it; the back is `file_back`
+    page 1, or — on a two-sided template — the file's next page. Only the drawn pictures are kept."""
+    template = materials.get_template(token)
+    if not template:
+        return jsonify({"error": "Nie znamy takiego szablonu — odśwież stronę."}), 404
+    try:
+        held, has_back = _wiz_design(next_page_is_back=from_template.sides_of(template) == 2)
+    except _Undrawable as refusal:
+        return jsonify({"error": str(refusal)}), refusal.status
+    return jsonify({"held": held, "model": f"{base_path()}/model/{token}?design={held}",
+                    "has_back": has_back})
+
+
+@app.route("/api/wiz/scena/<kind>", methods=["POST"])
+@require_session
+def api_wiz_scene(kind):
+    """The same for a banner, mesh or board scene at `?w=&h=` mm (/scena/<kind>). Only a board has
+    a back: `file_back` page 1 or the file's next page, and the link then asks for `sides=2`."""
+    if kind not in SCENE_KINDS:
+        return jsonify({"error": "Nie znamy takiej sceny."}), 404
+    board = kind == "plyta"
+    try:
+        held, has_back = _wiz_design(next_page_is_back=board)
+    except _Undrawable as refusal:
+        return jsonify({"error": str(refusal)}), refusal.status
+    two_sided = board and has_back
+    width = _scene_number("w", SCENE_SIZE_MM, 1000 if board else 3000)
+    height = _scene_number("h", SCENE_SIZE_MM, 700 if board else 1000)
+    model = (f"{base_path()}/scena/{kind}?w={width:g}&h={height:g}"
+             f"{'&sides=2' if two_sided else ''}&design={held}")
+    return jsonify({"held": held, "model": model, "has_back": two_sided})
+
+
+def _wiz_design(next_page_is_back):
+    """(held, has_back): the posted `file` (and `file_back`, `page`) drawn and kept as a design."""
+    upload = request.files.get("file")
+    if upload is None:
+        raise _Undrawable("No file uploaded.", 400)
+    data = upload.read()
+    back_upload = request.files.get("file_back")
+    page_index = _form_page(request.form)
+    kind, page_count = _wiz_pages(data)
+    if page_index >= page_count:
+        raise _Undrawable(f"Ten plik ma {page_count} stron — strony {page_index + 1} w nim nie ma.", 400)
+    front = _wiz_picture(data, kind, page_index)
+    back = None
+    if back_upload is not None:
+        back_data = back_upload.read()
+        back = _wiz_picture(back_data, _wiz_pages(back_data)[0], 0)
+    elif next_page_is_back and page_count > page_index + 1:
+        back = _wiz_picture(data, kind, page_index + 1)
+    filename = upload.filename or ""
+    held = _remember_upload(front, filename, shared=True, back_png=back)
+    _keep_design(held, front, filename, back)
+    return held, back is not None
+
+
+def _wiz_pages(data):
+    """(kind, page_count) of a file sent to /api/wiz."""
+    kind, page_count, answer = _kind_and_pages(data)
+    if answer:
+        payload = answer[0]
+        raise _Undrawable(payload.get("error") or "Nie udało się otworzyć pliku.")
+    return kind, page_count
+
+
+def _wiz_picture(data, kind, page_index):
+    # Raw bytes as the geometry: pdfium draws a page's /Rotate itself, the frame identify.upright flattens to.
+    try:
+        return _page_picture(data, data, kind, page_index)
+    except Exception as error:                      # noqa: BLE001 — any renderer failure is one answer
+        logger.warning("wiz page %s not drawable: %s", page_index, error)
+        raise _Undrawable("Nie udało się narysować pliku.") from error
 
 
 @app.route("/api/check", methods=["POST"])
@@ -1273,7 +1400,7 @@ def _kind_and_pages(data):
 
 
 def _page_picture(data, geometry, kind, page_index):
-    """One page of a customer's file as the texture the 3D scene wears (/api/check).
+    """One page of a customer's file as the texture the 3D scene wears (/api/check, /api/wiz).
     2800 px on the longest side: a 3 m flag keeps ~750 px across its width, enough for the small
     print to survive an oblique camera."""
     if kind == "raster":

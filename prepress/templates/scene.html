@@ -552,6 +552,20 @@ window.addEventListener('resize', () => { resize(); fitCamera(); });
 resize();
 build();
 
+/* `?design=<held>`: a saved design's picture (/api/wiz/scena/<kind>), as model3d_glb.html wears one.
+   A missing design is said out loud: the demo print in its place reads as "my graphic did not load". */
+const heldDesign = params.get('design');
+if (heldDesign) {
+    const picture = `{{ base }}/api/designs/${encodeURIComponent(heldDesign)}/png`;
+    const loader = new THREE.TextureLoader();
+    loader.load(picture, (texture) => { artwork = texture; dress(); }, undefined, () => {
+        note.textContent = 'Ten podgląd wygasł. Poproś producenta o nowy link albo zapisz projekt jeszcze raz.';
+    });
+    if ({{ design_back|default(false)|tojson }}) {
+        loader.load(`${picture}?side=back`, (texture) => { artworkBack = texture; dress(); });
+    }
+}
+
 /* `?shot=1`: the catalogue still — one fixed angle, and `data-shot` for a caller that stands a
    person beside it at true scale (the ground line, the left edge, pixels per metre). */
 if (params.get('shot') === '1') {
