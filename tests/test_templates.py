@@ -597,3 +597,46 @@ def test_a_rectangle_keeps_its_whole_area_as_the_home():
     square = [[(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0), (0.0, 0.0)]]
     x0, y0, x1, y1 = offset.largest_inscribed_box(square)
     assert (x1 - x0) > 200 * 0.95 and (y1 - y0) > 100 * 0.95
+
+
+def test_safe_sizes_are_kept_on_disk_across_a_restart(client, monkeypatch):
+    """The first list after a start derived every template again (about a second each); the sizes
+    now come back from a file beside the store, and only a changed template is derived."""
+    body, chosen = _pick_cut(client)
+
+    def publish(name):
+        client.post("/api/admin/templates", headers={"X-Admin-Token": TOKEN}, json={
+            "name": name, "bleed_mm": 20, "safe_mm": 45, "page_mm": body["page_mm"],
+            "outlines": [{**chosen["outline"], "type": "cut"}]})
+
+    derived, real_derive = [], from_template.derive
+    monkeypatch.setattr(from_template, "derive",
+                        lambda template: derived.append(template["name"]) or real_derive(template))
+
+    def list_after_restart():
+        app_module._safe_size_cache.update(stamp=None, sizes={})    # what a new process starts with
+        derived.clear()
+        answer = client.get("/api/templates")
+        assert answer.status_code == 200
+        return answer.get_json()["templates"]
+
+    publish("Pierwsza")
+    publish("Druga")
+    first = list_after_restart()
+    assert sorted(derived) == ["Druga", "Pierwsza"]
+    assert all(template["safe_size_mm"] for template in first)
+
+    assert list_after_restart() == first
+    assert derived == []
+
+    publish("Trzecia")
+    derived.clear()
+    client.get("/api/templates")
+    assert derived == ["Trzecia"]
+
+    monkeypatch.setattr(app_module, "_DERIVE_CODE", "a newer from_template.py")
+    assert len(list_after_restart()) == 3 and len(derived) == 3
+
+    with open(app_module._safe_sizes_path(), "w", encoding="utf-8") as handle:
+        handle.write("{not json")
+    assert len(list_after_restart()) == 3 and len(derived) == 3

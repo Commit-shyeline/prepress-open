@@ -13,6 +13,7 @@ No database: materials live in one JSON file that reloads on change (see materia
 import base64
 import re
 import functools
+import hashlib
 import io
 import json
 import logging
@@ -2521,7 +2522,7 @@ def api_templates():
     The outline itself is not published — a customer picks a template, they do not need its geometry,
     and the shape of somebody's die is not a thing to hand out for free.
     """
-    return jsonify({"templates": [{
+    listed = [{
         "token": t.get("token"),
         "name": t.get("name"),
         "page_mm": t.get("page_mm"),
@@ -2544,7 +2545,9 @@ def api_templates():
         "note": t.get("note"),
         # A product with a model of its own (admin „Modele 3D"): /model/<token> shows that, not a flag.
         "has_model": _has_model(t.get("token")),
-    } for t in materials.load_templates()]})
+    } for t in materials.load_templates()]
+    _save_safe_sizes()
+    return jsonify({"templates": listed})
 
 
 # A Vento template's page is the finished flag plus 100 mm on every side — hem, tunnel and bleed
@@ -2574,7 +2577,49 @@ def _finished_mm(template):
 # Deriving a template's safe outline costs about a second, and the landing page asks for the whole
 # list twice — uncached that was 26 s of spinner (Shyeline, 2026-09-03). Keyed on the store's
 # modification time, so an admin's edit invalidates every entry at once.
-_safe_size_cache = {"stamp": None, "sizes": {}}
+#
+# That cache dies with the process, and the first list after a start then derived every template again
+# while the ERP's „3D" product field waited on it. So the sizes are also kept in a file beside the
+# store, one entry per template, keyed on the template's own content and on the modules derive() runs:
+# an admin's edit costs one derive, not the whole list (2026-12-23).
+_safe_size_cache = {"stamp": None, "sizes": {}, "stored": {}, "kept": {}, "dirty": False}
+_DERIVE_MODULES = (from_template, offset, shape, lines)
+_DERIVE_CODE = "-".join(str(int(os.path.getmtime(module.__file__))) for module in _DERIVE_MODULES)
+
+
+def _safe_sizes_path():
+    return os.path.join(os.path.dirname(materials.DEFAULT_STORE), "state", "safe-sizes.json")
+
+
+def _read_safe_sizes():
+    """The sizes kept on disk as {key: [w, h]}; nothing when the file is missing or unreadable."""
+    try:
+        with open(_safe_sizes_path(), encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _save_safe_sizes():
+    """Write the sizes this list used, once per list that derived something new."""
+    if not _safe_size_cache["dirty"]:
+        return
+    _safe_size_cache["dirty"] = False
+    path = _safe_sizes_path()
+    temporary = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(_safe_size_cache["kept"], handle)
+        os.replace(temporary, path)
+    except OSError as error:
+        logger.warning("safe sizes not saved: %s", error)
+
+
+def _safe_size_key(template):
+    content = json.dumps(template, sort_keys=True, default=str) + _DERIVE_CODE
+    return hashlib.sha1(content.encode("utf-8")).hexdigest()
 
 
 def _safe_size_mm(template):
@@ -2584,21 +2629,31 @@ def _safe_size_mm(template):
     except OSError:
         stamp = None
     if _safe_size_cache["stamp"] != stamp:
-        _safe_size_cache.update(stamp=stamp, sizes={})
+        _safe_size_cache.update(stamp=stamp, sizes={}, stored=_read_safe_sizes(), kept={}, dirty=False)
     token = template.get("token")
     if token in _safe_size_cache["sizes"]:
         return _safe_size_cache["sizes"][token]
-    size = None
+    key = _safe_size_key(template)
+    size = _safe_size_cache["stored"].get(key)
+    if size is None:
+        size = _derive_safe_size(template)
+        _safe_size_cache["dirty"] = _safe_size_cache["dirty"] or size is not None
+    if size is not None:                             # a failed derive is tried again after a restart
+        _safe_size_cache["kept"][key] = size
+    _safe_size_cache["sizes"][token] = size
+    return size
+
+
+def _derive_safe_size(template):
     try:
         drawing, _notes = from_template.derive(template)
         points = [p for entry in drawing.get("safe") or [] for p in offset.flatten(entry)]
         if len(points) >= 3:
             xs, ys = [p[0] for p in points], [p[1] for p in points]
-            size = [round(max(xs) - min(xs), 1), round(max(ys) - min(ys), 1)]
+            return [round(max(xs) - min(xs), 1), round(max(ys) - min(ys), 1)]
     except Exception:                                # noqa: BLE001 — a list entry, not a verdict
-        size = None
-    _safe_size_cache["sizes"][token] = size
-    return size
+        pass
+    return None
 
 
 @app.route("/api/admin/rules", methods=["GET"])
